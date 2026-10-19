@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,9 @@ import yaml
 DEFAULT_CONFIG_DIR: Path = Path(__file__).resolve().parents[3] / "config"
 
 DATA_ROOT_ENV: str = "MPP_DATA_ROOT"
+
+REAL: str = "real"
+SYNTHETIC: str = "synthetic"
 
 PAPER: str = "paper"
 LIVE: str = "live"
@@ -32,11 +36,15 @@ class Paths:
     """데이터 루트와 하위 폴더 경로.
 
     data_root: 데이터 루트 절대 경로
-    subdirs: 하위 폴더 이름 → 절대 경로
+    dataset: 데이터셋 이름 ("real" | "synthetic")
+    base: 데이터셋 기준 폴더 절대 경로 (real 은 data_root 와 같다)
+    subdirs: 하위 폴더 이름 → 절대 경로 (base 기준)
     """
 
     data_root: Path
     subdirs: dict[str, Path]
+    dataset: str = REAL
+    base: Path | None = None
 
     def __getitem__(self, key: str) -> Path:
         return self.subdirs[key]
@@ -85,6 +93,29 @@ class RiskLimits:
     kill_switch_file: str
 
 
+@dataclass(frozen=True)
+class Market:
+    """시장 운영 정보. 시각은 KST 기준 벽시계 시각(시간대 정보는 calendar 에서 붙인다)."""
+
+    session_open: dt.time
+    closing_auction_start: dt.time
+    session_close: dt.time
+    holidays: frozenset[dt.date]
+
+
+def parse_hhmm(value: str, name: str = "time") -> dt.time:
+    """'HH:MM' 문자열을 time 으로 바꾼다. 형식이 틀리면 ConfigError."""
+    hh, sep, mm = str(value).partition(":")
+    if not (sep and hh.isdigit() and mm.isdigit() and 0 <= int(hh) < 24 and 0 <= int(mm) < 60):
+        raise ConfigError(f"{name} 은 'HH:MM' 형식이어야 합니다: {value}")
+    return dt.time(int(hh), int(mm))
+
+
+def read_config(name: str, config_dir: Path | None = None) -> dict[str, Any]:
+    """config_dir/name YAML 을 dict 로 읽는다. 다른 모듈의 설정 로더가 쓰는 공개 진입점."""
+    return _read_yaml(name, config_dir)
+
+
 def _read_yaml(name: str, config_dir: Path | None) -> dict[str, Any]:
     """config_dir/name 을 읽어 dict로 반환한다. 파일이 없거나 최상위가 dict가 아니면 ConfigError."""
     path = (config_dir or DEFAULT_CONFIG_DIR) / name
@@ -99,20 +130,31 @@ def _read_yaml(name: str, config_dir: Path | None) -> dict[str, Any]:
     return data
 
 
-def load_paths(config_dir: Path | None = None) -> Paths:
+def load_paths(config_dir: Path | None = None, dataset: str = REAL) -> Paths:
     """데이터 루트와 하위 폴더 경로를 읽는다.
 
-    입력: config_dir (None이면 저장소 config/)
+    입력: config_dir (None이면 저장소 config/), dataset ("real" 기본 | "synthetic")
     출력: Paths. 데이터 루트는 환경변수 MPP_DATA_ROOT → paths.yaml data_root 순으로 정한다.
-    폴더를 만들지는 않는다.
+    하위 폴더는 데이터셋 기준 폴더(paths.yaml datasets) 아래에 놓인다. 폴더를 만들지는 않는다.
     """
     data = _read_yaml("paths.yaml", config_dir)
     root_str = os.environ.get(DATA_ROOT_ENV) or data.get("data_root")
     if not root_str:
         raise ConfigError("data_root 가 정해지지 않았습니다 (MPP_DATA_ROOT 또는 paths.yaml)")
     data_root = Path(root_str).expanduser().resolve()
-    subdirs = {key: data_root / rel for key, rel in (data.get("subdirs") or {}).items()}
-    return Paths(data_root=data_root, subdirs=subdirs)
+
+    datasets = data.get("datasets") or {REAL: ""}
+    if dataset not in datasets:
+        raise ConfigError(f"알 수 없는 데이터셋입니다: {dataset!r} (가능: {sorted(datasets)})")
+    rel = str(datasets[dataset] or "")
+    if dataset != REAL and not rel:
+        raise ConfigError(f"{dataset} 데이터셋은 실제 데이터와 다른 폴더여야 합니다")
+    if Path(rel).is_absolute() or ".." in Path(rel).parts:
+        raise ConfigError(f"데이터셋 경로는 데이터 루트 아래 상대 경로여야 합니다: {rel!r}")
+    base = data_root / rel if rel else data_root
+
+    subdirs = {key: base / sub for key, sub in (data.get("subdirs") or {}).items()}
+    return Paths(data_root=data_root, subdirs=subdirs, dataset=dataset, base=base)
 
 
 def load_symbols(config_dir: Path | None = None, enabled_only: bool = True) -> list[Symbol]:
@@ -221,9 +263,7 @@ def load_risk_limits(config_dir: Path | None = None) -> RiskLimits:
     for name in ("max_weight_per_symbol", "max_weight_per_sector"):
         if not 0 < getattr(limits, name) <= 1:
             raise ConfigError(f"{name} 는 0 초과 1 이하여야 합니다: {getattr(limits, name)}")
-    hh, sep, mm = limits.force_close_time.partition(":")
-    if not (sep and hh.isdigit() and mm.isdigit() and 0 <= int(hh) < 24 and 0 <= int(mm) < 60):
-        raise ConfigError(f"force_close_time 은 'HH:MM' 형식이어야 합니다: {limits.force_close_time}")
+    parse_hhmm(limits.force_close_time, "force_close_time")
     if not limits.kill_switch_file:
         raise ConfigError("kill_switch_file 이 비어 있습니다")
     return limits
@@ -246,3 +286,28 @@ def load_trading_mode(config_dir: Path | None = None) -> str:
 def is_live(config_dir: Path | None = None) -> bool:
     """실전 모드이면 True. 실전 전용 동작 앞에서는 반드시 이 함수로 명시적으로 확인한다."""
     return load_trading_mode(config_dir) == LIVE
+
+
+def load_market(config_dir: Path | None = None) -> Market:
+    """시장 운영 정보를 읽는다.
+
+    입력: config_dir
+    출력: Market (시각은 KST 벽시계 time, 휴장일은 date 집합)
+    검증: 시작 < 동시호가 시작 ≤ 종료, 휴장일은 'YYYY-MM-DD'
+    """
+    data = _read_yaml("market.yaml", config_dir)
+    try:
+        open_ = parse_hhmm(data["session_open"], "session_open")
+        auction = parse_hhmm(data["closing_auction_start"], "closing_auction_start")
+        close = parse_hhmm(data["session_close"], "session_close")
+    except KeyError as e:
+        raise ConfigError(f"market.yaml 에 필수 항목이 없습니다: {e}") from e
+    if not open_ < auction <= close:
+        raise ConfigError("session_open < closing_auction_start <= session_close 이어야 합니다")
+    holidays: set[dt.date] = set()
+    for h in data.get("holidays") or []:
+        try:
+            holidays.add(h if isinstance(h, dt.date) else dt.date.fromisoformat(str(h)))
+        except ValueError as e:
+            raise ConfigError(f"휴장일 형식이 잘못되었습니다: {h!r}") from e
+    return Market(open_, auction, close, frozenset(holidays))

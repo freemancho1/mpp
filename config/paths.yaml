@@ -5,6 +5,13 @@
 
 data_root: ~/datas/mpp
 
+# 데이터셋별 기준 폴더 (데이터 루트 기준 상대 경로)
+# - real: 실제 수집 데이터. 데이터 루트 바로 아래
+# - synthetic: 가상 데이터. 실제 데이터와 섞이지 않게 synthetic/ 아래에 같은 구조를 복제한다
+datasets:
+  real: ""
+  synthetic: synthetic
+
 subdirs:
   raw: raw
   raw_ticks: raw/ticks
