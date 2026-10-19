@@ -77,6 +77,7 @@ class Costs:
     slippage_ticks: int
     price_limit_rate: float
     tick_size_table: tuple[TickBand, ...]
+    max_participation_rate: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,9 @@ class RiskLimits:
     max_weight_per_sector: float
     force_close_time: str
     kill_switch_file: str
+    trading_capital: int
+    risk_per_trade_rate: float
+    confidence_full_size: float
 
 
 @dataclass(frozen=True)
@@ -218,6 +222,7 @@ def load_costs(config_dir: Path | None = None) -> Costs:
                 TickBand(below=None if b["below"] is None else int(b["below"]), tick=int(b["tick"]))
                 for b in data["tick_size_table"]
             ),
+            max_participation_rate=float(data["max_participation_rate"]),
         )
     except KeyError as e:
         raise ConfigError(f"costs.yaml 에 필수 항목이 없습니다: {e}") from e
@@ -226,6 +231,8 @@ def load_costs(config_dir: Path | None = None) -> Costs:
         value = getattr(costs, name)
         if not 0 <= value < 1:
             raise ConfigError(f"{name} 는 0 이상 1 미만이어야 합니다: {value}")
+    if not 0 < costs.max_participation_rate <= 1:
+        raise ConfigError(f"max_participation_rate 는 0 초과 1 이하여야 합니다: {costs.max_participation_rate}")
     if costs.slippage_ticks < 0:
         raise ConfigError(f"slippage_ticks 는 0 이상이어야 합니다: {costs.slippage_ticks}")
 
@@ -258,6 +265,9 @@ def load_risk_limits(config_dir: Path | None = None) -> RiskLimits:
             max_weight_per_sector=float(data["max_weight_per_sector"]),
             force_close_time=str(data["force_close_time"]),
             kill_switch_file=str(data["kill_switch_file"]),
+            trading_capital=int(data["trading_capital"]),
+            risk_per_trade_rate=float(data["risk_per_trade_rate"]),
+            confidence_full_size=float(data["confidence_full_size"]),
         )
     except KeyError as e:
         raise ConfigError(f"risk_limits.yaml 에 필수 항목이 없습니다: {e}") from e
@@ -271,6 +281,12 @@ def load_risk_limits(config_dir: Path | None = None) -> RiskLimits:
         if not 0 < getattr(limits, name) <= 1:
             raise ConfigError(f"{name} 는 0 초과 1 이하여야 합니다: {getattr(limits, name)}")
     parse_hhmm(limits.force_close_time, "force_close_time")
+    if limits.trading_capital <= 0:
+        raise ConfigError(f"trading_capital 은 양수여야 합니다: {limits.trading_capital}")
+    if not 0 < limits.risk_per_trade_rate < limits.daily_loss_limit_rate:
+        raise ConfigError("risk_per_trade_rate 는 0 초과, daily_loss_limit_rate 미만이어야 합니다")
+    if not 0 < limits.confidence_full_size <= 1:
+        raise ConfigError(f"confidence_full_size 는 0 초과 1 이하여야 합니다: {limits.confidence_full_size}")
     if not limits.kill_switch_file:
         raise ConfigError("kill_switch_file 이 비어 있습니다")
     return limits

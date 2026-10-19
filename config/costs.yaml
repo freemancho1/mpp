@@ -27,3 +27,8 @@ tick_size_table:
   - { below: 200000, tick: 100 }
   - { below: 500000, tick: 500 }
   - { below: null, tick: 1000 }
+
+# 체결 가능성
+# - 한 체결(틱) 또는 한 분봉 거래량 중 내 주문이 가져갈 수 있는 최대 비율
+# - 모의 브로커와 백테스트 모두 이 값으로 부분체결을 만든다
+max_participation_rate: 0.2
