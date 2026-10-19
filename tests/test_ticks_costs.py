@@ -123,3 +123,16 @@ def test_round_trip_cost_rate_in_expected_range() -> None:
     rate = round_trip_cost_rate(61200, COSTS)
     assert 0.0025 <= rate <= 0.0060
     assert rate == pytest.approx(0.0003 + 0.002 + 200 / 61200)
+
+
+def test_vector_tick_helpers_match_scalar() -> None:
+    import numpy as np
+
+    from mps.common.ticks import round_down_array, tick_size_array
+
+    rng = np.random.default_rng(0)
+    prices = np.concatenate([rng.uniform(1, 600000, 2000), [1999.0, 2000.0, 49999.99999999, 50000.0, 0.3]])
+    down = round_down_array(prices, TABLE)
+    assert down.tolist() == [round_to_tick(p, TABLE, "down") for p in prices]
+    ints = np.maximum(prices.astype(np.int64), 1)
+    assert tick_size_array(ints, TABLE).tolist() == [tick_size(int(p), TABLE) for p in ints]

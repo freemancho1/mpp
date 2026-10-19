@@ -10,6 +10,8 @@ import math
 from collections.abc import Sequence
 from typing import Literal
 
+import numpy as np
+
 from mps.common.config import TickBand
 
 RoundMode = Literal["down", "up", "nearest"]
@@ -102,3 +104,26 @@ def price_limits(prev_close: int, limit_rate: float, table: Sequence[TickBand]) 
     upper = round_to_tick(prev_close * (1 + limit_rate), table, "down")
     lower = round_to_tick(prev_close * (1 - limit_rate), table, "up")
     return lower, upper
+
+
+# ----- 벡터 연산 (대량 생성·집계용) -----
+
+
+def tick_size_array(prices: np.ndarray, table: Sequence[TickBand]) -> np.ndarray:
+    """정수 가격 배열의 호가단위 배열. 모든 가격은 양수여야 한다."""
+    p = np.asarray(prices, dtype=np.int64)
+    if (p <= 0).any():
+        raise ValueError("가격은 양수여야 합니다")
+    bounds = np.array([b.below for b in table[:-1]], dtype=np.int64)
+    ticks = np.array([b.tick for b in table], dtype=np.int64)
+    # price < below 인 첫 구간: searchsorted(side="right")
+    return ticks[np.searchsorted(bounds, p, side="right")]
+
+
+def round_down_array(prices: np.ndarray, table: Sequence[TickBand]) -> np.ndarray:
+    """실수 가격 배열을 각 가격 이하 최대 유효 가격으로 내린다 (round_to_tick "down" 의 벡터판)."""
+    p = np.floor(np.round(np.asarray(prices, dtype=np.float64), 6)).astype(np.int64)
+    p = np.maximum(p, 1)
+    t = tick_size_array(p, table)
+    out = (p // t) * t
+    return np.where(out > 0, out, t)

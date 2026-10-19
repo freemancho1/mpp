@@ -130,10 +130,11 @@ def _read_yaml(name: str, config_dir: Path | None) -> dict[str, Any]:
     return data
 
 
-def load_paths(config_dir: Path | None = None, dataset: str = REAL) -> Paths:
+def load_paths(config_dir: Path | None = None, dataset: str = REAL, variant: str | None = None) -> Paths:
     """데이터 루트와 하위 폴더 경로를 읽는다.
 
-    입력: config_dir (None이면 저장소 config/), dataset ("real" 기본 | "synthetic")
+    입력: config_dir (None이면 저장소 config/), dataset ("real" 기본 | "synthetic"),
+          variant (가상 데이터셋 안의 실행별 하위 폴더 이름. real 에는 쓸 수 없다)
     출력: Paths. 데이터 루트는 환경변수 MPP_DATA_ROOT → paths.yaml data_root 순으로 정한다.
     하위 폴더는 데이터셋 기준 폴더(paths.yaml datasets) 아래에 놓인다. 폴더를 만들지는 않는다.
     """
@@ -152,6 +153,12 @@ def load_paths(config_dir: Path | None = None, dataset: str = REAL) -> Paths:
     if Path(rel).is_absolute() or ".." in Path(rel).parts:
         raise ConfigError(f"데이터셋 경로는 데이터 루트 아래 상대 경로여야 합니다: {rel!r}")
     base = data_root / rel if rel else data_root
+    if variant is not None:
+        if dataset == REAL:
+            raise ConfigError("real 데이터셋에는 variant 를 쓸 수 없습니다")
+        if not variant or "/" in variant or "\\" in variant or variant in (".", ".."):
+            raise ConfigError(f"variant 이름이 잘못되었습니다: {variant!r}")
+        base = base / variant
 
     subdirs = {key: base / sub for key, sub in (data.get("subdirs") or {}).items()}
     return Paths(data_root=data_root, subdirs=subdirs, dataset=dataset, base=base)
