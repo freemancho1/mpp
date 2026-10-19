@@ -437,3 +437,47 @@ def load_strategy(config_dir: Path | None = None) -> Strategy:
     if strategy.exits.trailing_atr < 0 or strategy.exits.breakeven_trigger_atr < 0:
         raise ConfigError("청산 규칙 값은 0 이상이어야 합니다")
     return strategy
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    """메타 모델 설정."""
+
+    type: str
+    params: dict[str, Any]
+    random_state: int
+    clip_quantiles: tuple[float, float]
+
+
+@dataclass(frozen=True)
+class WalkForward:
+    """워크포워드 분할 설정 (거래일 단위)."""
+
+    train_days: int
+    test_days: int
+    step_days: int
+    embargo_days: int
+    expanding: bool
+    min_train_events: int
+
+
+def load_model_config(config_dir: Path | None = None) -> tuple[ModelSpec, WalkForward]:
+    """model.yaml 을 읽는다. 검증: 분할 길이 양수, embargo ≥ 0, 0 ≤ 하위 분위수 < 상위 분위수 ≤ 1."""
+    data = _read_yaml("model.yaml", config_dir)
+    try:
+        m, w = data["model"], data["walk_forward"]
+        q = tuple(float(x) for x in m["clip_quantiles"])
+        spec = ModelSpec(type=str(m["type"]), params=dict(m["params"]), random_state=int(m["random_state"]),
+                         clip_quantiles=(q[0], q[1]))
+        wf = WalkForward(train_days=int(w["train_days"]), test_days=int(w["test_days"]),
+                         step_days=int(w["step_days"]), embargo_days=int(w["embargo_days"]),
+                         expanding=bool(w["expanding"]), min_train_events=int(w["min_train_events"]))
+    except (KeyError, IndexError) as e:
+        raise ConfigError(f"model.yaml 에 필수 항목이 없습니다: {e}") from e
+    if spec.type != "hgb":
+        raise ConfigError(f"지원하지 않는 모델 종류입니다: {spec.type}")
+    if not 0 <= spec.clip_quantiles[0] < spec.clip_quantiles[1] <= 1:
+        raise ConfigError("clip_quantiles 는 0 ≤ 하위 < 상위 ≤ 1 이어야 합니다")
+    if min(wf.train_days, wf.test_days, wf.step_days) <= 0 or wf.embargo_days < 0:
+        raise ConfigError("walk_forward 길이는 양수, embargo_days 는 0 이상이어야 합니다")
+    return spec, wf
