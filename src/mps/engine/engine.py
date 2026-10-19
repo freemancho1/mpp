@@ -1,0 +1,321 @@
+"""실시간 의사결정 엔진 (단일 프로세스 asyncio).
+
+처리 순서
+- 이벤트(체결·호가)를 시간 순서로 받는다. 이벤트 시각이 분봉 끝 시각 이상이면 그 분봉을 먼저 닫는다
+- 분봉을 닫을 때: 그날 지금까지의 체결·호가로 배치와 같은 함수(build_bars → compute_features →
+  detect_setups)를 다시 부른다. 실시간·배치 피처가 같도록 구조적으로 보장하기 위해서다
+  - 셋업 후보가 있으면 메타 모델로 p_win·exp_ret 을 구하고 choose_candidate → RiskManager → 수량 → 시장가 매수
+  - 보유 중이면 시간 제한·강제 청산을 확인하고 추적·본전 손절가를 올린다. 미체결 매수 잔량은 취소한다
+- 체결 틱마다: 브로커가 미체결 주문을 체결하고, 보유 중이면 손절·목표·긴급 정지를 확인해 시장가 매도
+- CPU 를 쓰는 피처·모델 계산과 원장 기록(SQLite)은 asyncio.to_thread 로 이벤트 루프 밖에서 돌린다
+
+백테스트와의 차이 (의도된 것)
+- 진입·청산 체결은 다음 체결 틱 기준이다 (백테스트는 다음 분봉 시가·배리어 가격 기준)
+- 수량은 결정 시점 가격으로 정한다 (백테스트는 다음 분봉 시가로 정한다)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import logging
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from mps.collect.schema import ORDERBOOK_COLUMNS
+from mps.common.calendar import TradingCalendar
+from mps.common.config import Costs, Strategy
+from mps.common.costs import slipped_price
+from mps.common.timeutil import from_epoch_ns, to_epoch_ns
+from mps.engine.feed import BookEvent, Event, ReplayFeed
+from mps.execution.exits import ExitPlan
+from mps.execution.ledger import Ledger
+from mps.execution.orders import Execution, Order
+from mps.execution.risk import RiskManager
+from mps.execution.sim_broker import SimBroker
+from mps.features.bars import build_bars
+from mps.features.dataset import add_setup_onehot, model_columns, n_bars_per_day
+from mps.features.features import compute_features, feature_columns
+from mps.features.labels import force_close_bar_idx
+from mps.models.decision import approval_reason, choose_candidate
+from mps.models.meta import MetaModel
+from mps.models.setups import detect_setups
+from mps.notify.notifier import Notifier
+
+log = logging.getLogger(__name__)
+
+_MIN_NS = 60 * 1_000_000_000
+
+
+class _Buffer:
+    """정수 열 버퍼 (행 추가 전용, 필요하면 두 배로 늘린다). DataFrame 을 빠르게 다시 만들기 위해 쓴다."""
+
+    def __init__(self, columns: list[str], capacity: int = 4096) -> None:
+        self.columns = columns
+        self.data = np.empty((capacity, len(columns)), dtype=np.int64)
+        self.n = 0
+
+    def append(self, values: list[int]) -> None:
+        if self.n == len(self.data):
+            self.data = np.concatenate([self.data, np.empty_like(self.data)])
+        self.data[self.n] = values
+        self.n += 1
+
+    def frame(self, symbol: str) -> pd.DataFrame:
+        df = pd.DataFrame(self.data[: self.n], columns=self.columns)
+        df.insert(1, "symbol", symbol)
+        return df
+
+
+_TICK_INT = ["ts", "price", "qty", "side"]
+_BOOK_INT = [c for c in ORDERBOOK_COLUMNS if c != "symbol"]
+
+
+@dataclass
+class SymbolState:
+    """종목별 당일 상태."""
+
+    symbol: str
+    ticks: _Buffer = field(default_factory=lambda: _Buffer(_TICK_INT, 32768))
+    book: _Buffer = field(default_factory=lambda: _Buffer(_BOOK_INT, 4096))
+    last_price: int = 0
+    plan: ExitPlan | None = None
+    entry: dict[str, object] = field(default_factory=dict)
+    buy_order: Order | None = None
+    sell_order: Order | None = None
+    realized_mark: int = 0
+
+
+class Engine:
+    """하루 단위 엔진.
+
+    입력: day, symbols, model (학습된 MetaModel), strategy, costs, risk, calendar, broker (SimBroker),
+          daily_history (day 이전 일봉), notifier, ledger (None 이면 기록하지 않음)
+    """
+
+    def __init__(self, day: dt.date, symbols: list[str], model: MetaModel, strategy: Strategy, costs: Costs,
+                 risk: RiskManager, calendar: TradingCalendar, broker: SimBroker, daily_history: pd.DataFrame,
+                 notifier: Notifier, ledger: Ledger | None = None) -> None:
+        if not calendar.is_trading_day(day):
+            raise ValueError(f"거래일이 아닙니다: {day}")
+        self.day, self.symbols, self.model = day, symbols, model
+        self.strategy, self.costs, self.risk, self.calendar = strategy, costs, risk, calendar
+        self.broker, self.notifier, self.ledger = broker, notifier, ledger
+        hist = daily_history.assign(day=pd.to_datetime(daily_history["day"]))
+        self.daily_history = hist[hist["day"] < pd.Timestamp(day)].reset_index(drop=True)
+        self.open_ns = to_epoch_ns(calendar.session_open(day))
+        self.n_bars = n_bars_per_day(calendar)
+        self.force_idx = force_close_bar_idx(calendar)
+        self.bars_done = 0
+        self.state = {s: SymbolState(s) for s in symbols}
+        self.signals: list[dict[str, object]] = []
+        self.trades: list[dict[str, object]] = []
+        self._io: list[tuple[str, tuple[object, ...]]] = []
+        self._notes: list[tuple[str, str]] = []
+        broker.on_fill(self._on_fill)
+
+    # ----- 실행 -----
+
+    async def run(self, feed: ReplayFeed) -> None:
+        """피드를 끝까지 처리하고 남은 분봉을 닫는다."""
+        async for ev in feed.events():
+            await self.on_event(ev)
+        await self._close_bars_until(self.open_ns + self.n_bars * _MIN_NS)
+        for st in self.state.values():
+            if self.broker.position(st.symbol).qty > 0:
+                self._notes.append(("critical", f"{st.symbol}: 장 마감까지 청산되지 않은 포지션이 있습니다"))
+        await self._flush()
+
+    async def on_event(self, ev: Event) -> None:
+        await self._close_bars_until(ev.ts_ns)
+        st = self.state[ev.symbol]
+        if isinstance(ev, BookEvent):
+            st.book.append([int(ev.row[c]) for c in _BOOK_INT])  # type: ignore[call-overload]
+        else:
+            st.ticks.append([ev.ts_ns, ev.price, ev.qty, ev.side])
+            st.last_price = ev.price
+            now = from_epoch_ns(ev.ts_ns)
+            self.broker.on_trade(ev.symbol, now, ev.price, ev.qty, ev.side)
+            await self._check_exit_on_tick(st, now, ev.price)
+        await self._flush()
+
+    # ----- 분봉 -----
+
+    async def _close_bars_until(self, ts_ns: int) -> None:
+        while self.bars_done < self.n_bars and self.open_ns + (self.bars_done + 1) * _MIN_NS <= ts_ns:
+            k = self.bars_done
+            self.bars_done += 1
+            for s in self.symbols:
+                await self._on_bar_close(self.state[s], k)
+
+    def _features_now(self, st: SymbolState, k: int) -> pd.DataFrame:
+        ticks = st.ticks.frame(st.symbol)
+        book = st.book.frame(st.symbol)[list(ORDERBOOK_COLUMNS)]
+        bars = build_bars(ticks, book, st.symbol, self.day, self.calendar).iloc[: k + 1]
+        return compute_features(bars, self.daily_history[self.daily_history["symbol"] == st.symbol],
+                                self.strategy.features, self.n_bars)
+
+    async def _on_bar_close(self, st: SymbolState, k: int) -> None:
+        if st.ticks.n == 0:
+            return
+        end_ts = self.open_ns + (k + 1) * _MIN_NS
+        now = from_epoch_ns(end_ts)
+        feats = await asyncio.to_thread(self._features_now, st, k)
+        bar = feats.iloc[k]
+
+        # 미체결 매수 잔량은 분봉이 끝나면 취소
+        if st.buy_order is not None and not st.buy_order.is_terminal:
+            await self.broker.cancel(st.buy_order.order_id, now)
+            self._io.append(("order", (st.buy_order,)))
+        # 보유 포지션 관리
+        if st.plan is not None:
+            if k >= st.plan.last_bar_idx or self.risk.must_liquidate(now):
+                reason = "force_close" if k >= self.force_idx else ("kill_switch" if self.risk.kill_switch_active()
+                                                                    else "time")
+                await self._sell_all(st, now, reason)
+            else:
+                st.plan.update_after_bar(int(bar["high"]), self.costs)
+
+        # 셋업 후보
+        events = detect_setups(feats, self.strategy.setups)
+        if events.empty:
+            return
+        now_ev = events[events["row"] == k]
+        if now_ev.empty:
+            return
+        x = feats.iloc[now_ev["row"].to_numpy()][feature_columns(self.strategy.features)].reset_index(drop=True)
+        cands = add_setup_onehot(pd.concat([now_ev.reset_index(drop=True), x], axis=1))
+        pred = await asyncio.to_thread(self.model.predict, cands[model_columns(self.strategy)])
+        cands = pd.concat([cands, pred], axis=1)
+
+        busy = self.broker.position(st.symbol).qty > 0 or (st.buy_order is not None and not st.buy_order.is_terminal)
+        pick = None if busy else choose_candidate(cands, self.strategy.entry)
+        decision = None
+        if pick is not None:
+            decision = self.risk.check_entry(now, st.symbol, self._open_symbols(), self._unrealized())
+        for idx, c in cands.iterrows():
+            reason = "in_position" if busy else approval_reason(float(c["p_win"]), float(c["exp_ret"]),
+                                                                self.strategy.entry)
+            if idx == pick and decision is not None:
+                reason = decision.reason
+            elif reason == "ok":
+                reason = "not_picked"
+            self.signals.append({"end_ts": end_ts, "symbol": st.symbol, "setup": c["setup"],
+                                 "p_win": float(c["p_win"]), "exp_ret": float(c["exp_ret"]), "reason": reason})
+            self._io.append(("signal", (now, st.symbol, str(c["setup"]), float(c["p_win"]), float(c["exp_ret"]),
+                                        reason == "ok", reason)))
+        if pick is None or decision is None or not decision.allowed:
+            return
+        if k + 1 > self.force_idx:
+            return
+        chosen = cands.loc[pick]
+        est_entry = slipped_price(int(bar["close"]), "buy", self.costs)
+        plan = ExitPlan.create(est_entry, float(bar["atr"]), k + 1, self.strategy.labels, self.strategy.exits,
+                               self.costs, self.force_idx)
+        qty = self.risk.position_size(est_entry, plan.stop, float(chosen["p_win"]), self.broker.cash_now, self.costs)
+        if qty <= 0:
+            return
+        order = Order(symbol=st.symbol, side="buy", qty=qty, order_type="market", created_at=now,
+                      tag=f"entry:{chosen['setup']}")
+        st.entry = {"setup": str(chosen["setup"]), "p_win": float(chosen["p_win"]), "exp_ret": float(chosen["exp_ret"]),
+                    "atr": float(bar["atr"]), "entry_bar_idx": k + 1, "decision_ts": end_ts}
+        st.buy_order = await self.broker.submit(order, now)
+        self._io.append(("order", (order,)))
+        if order.is_terminal:
+            self._notes.append(("warning", f"{st.symbol}: 매수 주문 거부 {order.reject_reason}"))
+
+    # ----- 청산 -----
+
+    async def _check_exit_on_tick(self, st: SymbolState, now: dt.datetime, price: int) -> None:
+        if st.plan is None or (st.sell_order is not None and not st.sell_order.is_terminal):
+            return
+        reason = st.plan.check_price(price)
+        if reason is None and self.risk.kill_switch_active():
+            reason = "kill_switch"
+        if reason is not None:
+            await self._sell_all(st, now, reason)
+
+    async def _sell_all(self, st: SymbolState, now: dt.datetime, reason: str) -> None:
+        if st.sell_order is not None and not st.sell_order.is_terminal:
+            return
+        qty = self.broker.position(st.symbol).qty
+        if qty <= 0:
+            return
+        order = Order(symbol=st.symbol, side="sell", qty=qty, order_type="market", created_at=now, tag=f"exit:{reason}")
+        st.sell_order = await self.broker.submit(order, now)
+        st.entry["exit_reason"] = reason
+        self._io.append(("order", (order,)))
+        if order.is_terminal:
+            self._notes.append(("critical", f"{st.symbol}: 매도 주문 거부 {order.reject_reason}"))
+
+    # ----- 체결 콜백 (동기) -----
+
+    def _on_fill(self, order: Order, exe: Execution) -> None:
+        st = self.state[order.symbol]
+        self._io.append(("execution", (order.order_id, exe)))
+        self._io.append(("order", (order,)))
+        if order.side == "buy":
+            if st.plan is None:
+                self.risk.record_entry(exe.ts)
+                e = st.entry
+                st.plan = ExitPlan.create(exe.price, float(e["atr"]), int(e["entry_bar_idx"]), self.strategy.labels,
+                                          self.strategy.exits, self.costs, self.force_idx)
+                e["entry_ts"], e["entry_price"] = exe.ts, exe.price
+                self._notes.append(("info", f"{order.symbol}: 진입 {exe.qty}주 @ {exe.price}"))
+            return
+        pos = self.broker.position(order.symbol)
+        if pos.qty == 0:
+            net = pos.realized - st.realized_mark
+            st.realized_mark = pos.realized
+            self.risk.record_exit(exe.ts, net)
+            e = st.entry
+            trade = {"symbol": order.symbol, "setup": e.get("setup", ""), "decision_ts": e.get("decision_ts"),
+                     "entry_ts": e.get("entry_ts"), "exit_ts": exe.ts, "qty": order.filled_qty,
+                     "entry_price": e.get("entry_price"), "exit_price": order.avg_price, "net_pnl": net,
+                     "exit_reason": e.get("exit_reason", "")}
+            self.trades.append(trade)
+            self._io.append(("trade", (order.symbol, str(trade["setup"]), trade["entry_ts"] or exe.ts, exe.ts,
+                                       int(trade["qty"]), float(trade["entry_price"] or 0), float(order.avg_price),
+                                       int(net), str(trade["exit_reason"]))))
+            self._notes.append(("info", f"{order.symbol}: 청산 {trade['exit_reason']} 순손익 {net:,}원"))
+            st.plan, st.entry = None, {}
+
+    # ----- 도우미 -----
+
+    def _open_symbols(self) -> set[str]:
+        out = set()
+        for s, st in self.state.items():
+            if self.broker.position(s).qty > 0 or (st.buy_order is not None and not st.buy_order.is_terminal):
+                out.add(s)
+        return out
+
+    def _unrealized(self) -> int:
+        total = 0
+        for s, st in self.state.items():
+            pos = self.broker.position(s)
+            if pos.qty > 0 and st.last_price:
+                total += pos.qty * st.last_price - pos.cost
+        return total
+
+    async def _flush(self) -> None:
+        """쌓인 원장 기록·알림을 처리한다. 원장 기록은 스레드에서 돌린다."""
+        io, self._io = self._io, []
+        notes, self._notes = self._notes, []
+        if self.ledger is not None and io:
+            await asyncio.to_thread(self._write_ledger, io)
+        for level, msg in notes:
+            await self.notifier.send(level, msg)
+
+    def _write_ledger(self, io: list[tuple[str, tuple[object, ...]]]) -> None:
+        assert self.ledger is not None
+        for kind, args in io:
+            if kind == "order":
+                self.ledger.record_order(*args)  # type: ignore[arg-type]
+            elif kind == "execution":
+                self.ledger.record_execution(*args)  # type: ignore[arg-type]
+            elif kind == "signal":
+                self.ledger.record_signal(*args)  # type: ignore[arg-type]
+            elif kind == "trade":
+                self.ledger.record_trade(*args)  # type: ignore[arg-type]

@@ -32,6 +32,9 @@ def feature_columns(fp: FeatureParams) -> list[str]:
 
 
 def _roll(s: pd.Series, keys: list[pd.Series], w: int, how: str) -> pd.Series:
+    # 종목·날짜가 하나뿐이면(실시간 엔진) groupby 없이 바로 계산한다. 결과는 같다
+    if all(k.nunique(dropna=False) <= 1 for k in keys):
+        return getattr(s.rolling(w, min_periods=1), how)()
     r = s.groupby(keys, sort=False).rolling(w, min_periods=1)
     out = getattr(r, how)()
     return out.reset_index(level=list(range(len(keys))), drop=True).sort_index()
