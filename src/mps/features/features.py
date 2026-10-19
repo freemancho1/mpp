@@ -16,7 +16,7 @@ import pandas as pd
 
 from mps.common.config import FeatureParams
 
-KEY_COLUMNS: list[str] = ["symbol", "day", "bar_idx", "end_ts", "open", "high", "low", "close", "atr", "vwap",
+KEY_COLUMNS: list[str] = ["symbol", "day", "bar_idx", "end_ts", "open", "high", "low", "close", "volume", "atr", "vwap",
                           "or_high", "or_low"]
 
 
@@ -57,7 +57,8 @@ def compute_features(bars: pd.DataFrame, daily: pd.DataFrame, fp: FeatureParams,
     open_ = b["open"].astype(float)
     logc = np.log(close)
 
-    out = pd.DataFrame({c: b[c] for c in ("symbol", "day", "bar_idx", "end_ts", "open", "high", "low", "close")})
+    out = pd.DataFrame({c: b[c] for c in ("symbol", "day", "bar_idx", "end_ts", "open", "high", "low", "close",
+                                          "volume")})
 
     # 수익률 (로그, 같은 날 안에서만)
     for w in fp.return_windows:
