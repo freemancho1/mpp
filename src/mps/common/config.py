@@ -318,3 +318,122 @@ def load_market(config_dir: Path | None = None) -> Market:
         except ValueError as e:
             raise ConfigError(f"휴장일 형식이 잘못되었습니다: {h!r}") from e
     return Market(open_, auction, close, frozenset(holidays))
+
+
+@dataclass(frozen=True)
+class FeatureParams:
+    """피처 창 길이 (분봉 수)."""
+
+    atr_window: int
+    opening_range_minutes: int
+    return_windows: tuple[int, ...]
+    flow_windows: tuple[int, ...]
+    book_window: int
+    vol_window: int
+
+
+@dataclass(frozen=True)
+class SetupParams:
+    """셋업 탐지 파라미터. 시각은 KST 벽시계 time."""
+
+    entry_start: dt.time
+    entry_end: dt.time
+    cooldown_minutes: int
+    orb: dict[str, Any]
+    vwap_pullback: dict[str, Any]
+    flow_surge: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class LabelParams:
+    """Triple Barrier 라벨 파라미터. 배리어는 1분봉 ATR 배수."""
+
+    upper_atr: float
+    lower_atr: float
+    min_upper_cost_mult: float
+    max_holding_minutes: int
+
+
+@dataclass(frozen=True)
+class ExitParams:
+    """청산 보조 규칙 (ATR 배수, 0 이면 사용 안 함)."""
+
+    trailing_atr: float
+    breakeven_trigger_atr: float
+
+
+@dataclass(frozen=True)
+class EntryParams:
+    """진입 승인 기준. 비율은 소수."""
+
+    min_expected_return: float
+    min_win_prob: float
+
+
+@dataclass(frozen=True)
+class Strategy:
+    """config/strategy.yaml 전체."""
+
+    features: FeatureParams
+    setups: SetupParams
+    labels: LabelParams
+    exits: ExitParams
+    entry: EntryParams
+
+
+def load_strategy(config_dir: Path | None = None) -> Strategy:
+    """전략 파라미터를 읽는다.
+
+    검증: 창 길이·배리어·보유 시간은 양수, entry_start < entry_end
+    """
+    data = _read_yaml("strategy.yaml", config_dir)
+    try:
+        f, s, lb, ex, en = data["features"], data["setups"], data["labels"], data["exits"], data["entry"]
+        strategy = Strategy(
+            features=FeatureParams(
+                atr_window=int(f["atr_window"]),
+                opening_range_minutes=int(f["opening_range_minutes"]),
+                return_windows=tuple(int(x) for x in f["return_windows"]),
+                flow_windows=tuple(int(x) for x in f["flow_windows"]),
+                book_window=int(f["book_window"]),
+                vol_window=int(f["vol_window"]),
+            ),
+            setups=SetupParams(
+                entry_start=parse_hhmm(s["entry_start"], "entry_start"),
+                entry_end=parse_hhmm(s["entry_end"], "entry_end"),
+                cooldown_minutes=int(s["cooldown_minutes"]),
+                orb=dict(s["orb"]),
+                vwap_pullback=dict(s["vwap_pullback"]),
+                flow_surge=dict(s["flow_surge"]),
+            ),
+            labels=LabelParams(
+                upper_atr=float(lb["upper_atr"]),
+                lower_atr=float(lb["lower_atr"]),
+                min_upper_cost_mult=float(lb["min_upper_cost_mult"]),
+                max_holding_minutes=int(lb["max_holding_minutes"]),
+            ),
+            exits=ExitParams(
+                trailing_atr=float(ex["trailing_atr"]),
+                breakeven_trigger_atr=float(ex["breakeven_trigger_atr"]),
+            ),
+            entry=EntryParams(
+                min_expected_return=float(en["min_expected_return"]),
+                min_win_prob=float(en["min_win_prob"]),
+            ),
+        )
+    except KeyError as e:
+        raise ConfigError(f"strategy.yaml 에 필수 항목이 없습니다: {e}") from e
+
+    fp = strategy.features
+    windows = [fp.atr_window, fp.opening_range_minutes, fp.book_window, fp.vol_window,
+               *fp.return_windows, *fp.flow_windows]
+    if any(w <= 0 for w in windows):
+        raise ConfigError("피처 창 길이는 양수여야 합니다")
+    if not strategy.setups.entry_start < strategy.setups.entry_end:
+        raise ConfigError("entry_start 는 entry_end 보다 앞서야 합니다")
+    lp = strategy.labels
+    if lp.upper_atr <= 0 or lp.lower_atr <= 0 or lp.max_holding_minutes <= 0 or lp.min_upper_cost_mult < 0:
+        raise ConfigError("라벨 배리어·보유 시간은 양수여야 합니다")
+    if strategy.exits.trailing_atr < 0 or strategy.exits.breakeven_trigger_atr < 0:
+        raise ConfigError("청산 규칙 값은 0 이상이어야 합니다")
+    return strategy

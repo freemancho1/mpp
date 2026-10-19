@@ -1,0 +1,45 @@
+# 전략 파라미터 (피처·셋업·라벨·청산)
+# - 1단계는 롱 전용이다 (개인 데이트레이딩, 공매도 없음)
+# - 분봉 기준이다. "atr" 은 1분봉 ATR(원)이다
+# - 시각은 KST "HH:MM"
+
+features:
+  atr_window: 14               # ATR 계산 분봉 수
+  opening_range_minutes: 15    # 시가 범위 기간(분)
+  return_windows: [1, 5, 15, 30]
+  flow_windows: [5, 15]        # 체결 수급(매수−매도 체결량 비율) 창
+  book_window: 5               # 호가 불균형 평균 창
+  vol_window: 15               # 실현 변동성 창
+
+setups:
+  entry_start: "09:15"         # 이 시각(분봉 끝 기준) 이후 셋업 탐지
+  entry_end: "14:30"           # 이 시각 이후에는 신규 진입 후보를 만들지 않는다
+  cooldown_minutes: 10         # 같은 셋업이 다시 나오기까지 최소 간격
+  orb:                         # 시가 범위 상단 돌파
+    enabled: true
+    min_break_atr: 0.2         # 돌파 폭 하한 (ATR 배수)
+  vwap_pullback:               # VWAP 위 상승 추세에서 VWAP 근처로 눌림
+    enabled: true
+    trend_window: 30           # 추세 판단 수익률 창(분)
+    max_dist_atr: 1.0          # 저가와 VWAP 거리 상한 (ATR 배수)
+  flow_surge:                  # 매수 체결 수급 + 호가 불균형 급변
+    enabled: true
+    flow_window: 5
+    flow_threshold: 0.15       # (매수−매도)/전체 체결량
+    book_threshold: 0.15       # (매수잔량−매도잔량)/전체잔량
+
+labels:
+  # Triple Barrier: 결정 시점(분봉 끝) 다음 분봉 시가에 진입
+  upper_atr: 8.0               # 이익 실현 배리어 (ATR 배수)
+  lower_atr: 5.0               # 손절 배리어 (ATR 배수)
+  min_upper_cost_mult: 1.5     # 이익 배리어 폭 하한 = 왕복 비용 × 이 배수
+  max_holding_minutes: 60      # 장중 시간 제한
+  # 같은 분봉에서 두 배리어가 모두 닿으면 손절이 먼저라고 본다 (보수적)
+
+exits:
+  trailing_atr: 4.0            # 최고가 대비 이 폭만큼 내려오면 청산 (0 이면 사용 안 함)
+  breakeven_trigger_atr: 4.0   # 이만큼 이익이 나면 손절가를 본전(비용 포함)으로 올린다 (0 이면 사용 안 함)
+
+entry:
+  min_expected_return: 0.0005  # 비용 차감 후 기대수익률이 이 값을 넘을 때만 진입
+  min_win_prob: 0.0            # 추가 승률 하한 (0 이면 사용 안 함)
