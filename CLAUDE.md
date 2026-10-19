@@ -32,6 +32,11 @@
 - 패키지를 새로 설치하거나 의존성을 추가할 때는 먼저 이유와 함께 확인받는다
 - 실행·테스트 명령은 구성이 정해지면 이 절에 추가한다
 - 테스트: 저장소 루트에서 `conda run -n ai_dev pytest` (설정은 `pytest.ini`, `src/`를 import 경로에 포함)
+  - 빠른 확인: `conda run -n ai_dev pytest -m "not slow"` (엔진 리플레이 테스트 제외)
+- 실행 진입점 (`scripts/`, 결과는 데이터 루트 `synthetic/<variant>/` 아래에만 쓴다)
+  - 전체: `conda run -n ai_dev python scripts/run_pipeline.py --variant <이름> [--signal-strength 0]`
+  - 단계별: `gen_synthetic.py --variant <이름>` → `train.py --variant <이름> --version <버전>` → `backtest.py --variant <이름> --version <버전>` → `replay_engine.py --variant <이름> --version <버전> [--day YYYY-MM-DD]`
+  - 같은 variant 로 다시 생성하면 덮어쓰지 않고 멈춘다. 새 variant 이름을 쓴다
 
 ---
 

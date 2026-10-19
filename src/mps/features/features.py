@@ -119,9 +119,9 @@ def compute_features(bars: pd.DataFrame, daily: pd.DataFrame, fp: FeatureParams,
     out["book_imb_mean"] = _roll(imb, keys, fp.book_window, "mean")
     out["spread_bp"] = (b["ask1"] - b["bid1"]) / close * 1e4
 
-    # 상대 거래량: 최근 5분 평균 / 당일 누적 평균
+    # 상대 거래량: 최근 rel_volume_window 분 평균 / 당일 누적 평균
     vol = b["volume"].astype(float)
-    recent = _roll(vol, keys, 5, "mean")
+    recent = _roll(vol, keys, fp.rel_volume_window, "mean")
     day_mean = cum_vol / (b["bar_idx"] + 1)
     out["rel_volume"] = recent / day_mean.where(day_mean > 0)
 

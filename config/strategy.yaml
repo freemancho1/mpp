@@ -10,6 +10,7 @@ features:
   flow_windows: [5, 15]        # 체결 수급(매수−매도 체결량 비율) 창
   book_window: 5               # 호가 불균형 평균 창
   vol_window: 15               # 실현 변동성 창
+  rel_volume_window: 5         # 상대 거래량(최근 평균 / 당일 평균) 창
 
 setups:
   entry_start: "09:15"         # 이 시각(분봉 끝 기준) 이후 셋업 탐지
