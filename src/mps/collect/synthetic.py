@@ -5,8 +5,10 @@ KIS 수집 전까지 파이프라인을 끝까지 검증하기 위한 데이터�
 
 모델 (1초 격자)
 - 잠재 수급 불균형 I_t ∈ (-1, 1): AR(1) 과정의 tanh. 호가 잔량 비대칭과 매수 주도 체결 비율에 드러난다
-- 로그가격 x_t (시가 기준): x_{t+1} = (1-κ)x_t + μ + s·σ_t·I_t + σ_t·ε_t
+- 로그가격 x_t (시가 기준): x_{t+1} = (1-κ)x_t + μ + m·(s·σ_t·I_t + σ_t·ε_t)
   - μ: 추세 레짐 드리프트, κ: 횡보 레짐 회귀 강도, s: signal_strength, σ_t: U자 변동성
+  - m: 신호 항까지 합한 하루 분산이 daily_vol² 이 되도록 맞추는 배수 (signal_variance_scale)
+    I_t 는 반감기가 길어 하루 동안 누적되므로, m 없이 s 를 키우면 일 변동성이 설정값보다 커진다
   - I_t 는 시점 t 의 호가에 이미 보이므로, 그 값이 t 이후 가격에 영향을 주는 것은 인과적이다
 - 가격은 항상 호가단위 배수이고 전일 종가 기준 상하한가 안에 있다
 - 시가: 09:00:00 단일가 체결 1건, 종가: 15:30:00 단일가 체결 1건, 동시호가 구간에는 체결이 없다
@@ -120,6 +122,21 @@ class SyntheticDay:
     regime: str  # 진단용 정답 정보. 피처로 쓰지 않는다
 
 
+def signal_variance_scale(cfg: SyntheticConfig) -> float:
+    """신호 항을 넣어도 하루 분산이 daily_vol² 에 맞도록 충격 전체에 곱할 배수 m (무차원, 0 < m ≤ 1).
+
+    근사: 하루 누적 신호 분산 / 잡음 분산 ≈ s² · Var(tanh z) · (1+φ)/(1−φ), z ~ N(0, imbalance_vol²)
+    (I_t 의 자기상관을 z 의 AR(1) 계수 φ 로 근사한다). m = 1 / sqrt(1 + 이 비율)
+    """
+    if cfg.signal_strength == 0:
+        return 1.0
+    phi = 0.5 ** (1.0 / cfg.imbalance_halflife_seconds)
+    x, w = np.polynomial.hermite_e.hermegauss(64)
+    var_i = float(np.sum(w * np.tanh(cfg.imbalance_vol * x) ** 2) / np.sum(w))
+    ratio = cfg.signal_strength**2 * var_i * (1 + phi) / (1 - phi)
+    return float(1.0 / np.sqrt(1.0 + ratio))
+
+
 def _round_nearest_array(prices: np.ndarray, costs: Costs) -> np.ndarray:
     down = round_down_array(prices, costs.tick_size_table)
     up = np.where(down < prices, down + tick_size_array(down, costs.tick_size_table), down)
@@ -179,7 +196,8 @@ def generate_day(
     # 로그가격 (시가 기준)
     gap = rng.normal(0.0, cfg.overnight_gap_vol)
     p0 = float(np.clip(prev_close * np.exp(gap), lower, upper))
-    inputs = drift + cfg.signal_strength * sigma * imb + sigma * rng.standard_normal(n_total)
+    m = signal_variance_scale(cfg)
+    inputs = drift + m * (cfg.signal_strength * sigma * imb + sigma * rng.standard_normal(n_total))
     x = np.empty(n_total)
     x[0] = 0.0
     x[1:] = lfilter([1.0], [1.0, -(1.0 - kappa)], inputs[:-1])

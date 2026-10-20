@@ -139,3 +139,13 @@ def test_run_generation_writes_only_under_synthetic(_isolate_data_root: Path) ->
     assert len(files) == 4  # 2일 × (체결, 호가)
     with pytest.raises(FileExistsError):
         run_generation("t1", n_days=2)
+
+
+@pytest.mark.parametrize("strength", [0.0, 0.08])
+def test_daily_vol_matches_config_with_signal(strength: float) -> None:
+    # 레짐 효과를 빼고(드리프트 0 추세일만) 장중 수익률 표준편차가 daily_vol 근처인지 본다
+    regimes = {"trend": {"prob": 1.0, "daily_drift": 0.0}, "range": {"prob": 0.0, "reversion_per_min": 0.0},
+               "volatile": {"prob": 0.0, "vol_mult": 1.0}}
+    cfg = load_synthetic_config(n_days=60, signal_strength=strength, regimes=regimes)
+    r = [np.log(d.close_price / d.ticks["price"].iloc[0]) for d in generate(cfg, ["005930"], COSTS, CAL)]
+    assert 0.75 * cfg.daily_vol < float(np.std(r)) < 1.25 * cfg.daily_vol
