@@ -11,3 +11,5 @@
 ##### 결정 기록
 
 - [2026-10-19 가상 데이터 기반 전체 파이프라인](decisions/2026-10-19-synthetic-pipeline.md)
+- [2026-10-20 시간 제한 없는 청산 완료 기준](decisions/2026-10-20-time-free-exits.md)
+- [2026-10-20 당일 청산 복귀와 학습 종목군 분리](decisions/2026-10-20-intraday-close-and-universe.md)
