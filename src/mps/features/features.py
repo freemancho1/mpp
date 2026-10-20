@@ -3,6 +3,7 @@
 규칙
 - 분봉 i 의 피처는 분봉 i 의 끝 시각(end_ts)에 알 수 있는 정보만 쓴다: 같은 날 0..i 분봉, 이전 거래일 일봉
 - 당일 일봉(종가 등)은 장 마감 후에 확정되므로 쓰지 않는다. 일봉 피처는 "결정일보다 앞선 마지막 일봉"에서 가져온다
+- 청산 계산용 일봉 값(daily_atr, daily_ma, prev_close, 단위 원)도 같은 규칙으로 붙인다. 모델 입력은 아니다
 - 장중 창(rolling)은 날짜가 바뀌면 새로 시작한다
 - 정규화·스케일링은 여기서 하지 않는다 (학습 구간에서만 구해야 하므로 models 단계에서 한다)
 
@@ -17,7 +18,8 @@ import pandas as pd
 from mps.common.config import FeatureParams
 
 KEY_COLUMNS: list[str] = ["symbol", "day", "bar_idx", "end_ts", "open", "high", "low", "close", "volume", "atr", "vwap",
-                          "or_high", "or_low"]
+                          "or_high", "or_low", "daily_atr", "daily_ma", "prev_close"]
+DAILY_STAT_COLUMNS: list[str] = ["prev_close", "prev_ret", "prev_range", "daily_atr", "daily_ma"]
 
 
 def feature_columns(fp: FeatureParams) -> list[str]:
@@ -130,21 +132,47 @@ def compute_features(bars: pd.DataFrame, daily: pd.DataFrame, fp: FeatureParams,
     out["minutes_to_close"] = (n_bars_per_day - (b["bar_idx"] + 1)).astype(float)
 
     # 이전 거래일 일봉 (결정일보다 앞선 마지막 일봉만)
-    out = _merge_prev_daily(out, daily, day_open)
+    out = _merge_prev_daily(out, daily, day_open, fp)
 
     return out[KEY_COLUMNS + feature_columns(fp)]
 
 
-def _merge_prev_daily(out: pd.DataFrame, daily: pd.DataFrame, day_open: pd.Series) -> pd.DataFrame:
+def daily_stats(daily: pd.DataFrame, fp: FeatureParams) -> pd.DataFrame:
+    """일봉별 통계. 각 행은 그 날 종가까지 포함해 계산한다 (사용하는 쪽이 결정일보다 앞선 행만 써야 한다).
+
+    입력: daily (symbol, day, open, high, low, close), fp (daily_atr_window, daily_ma_window)
+    출력: symbol, day + DAILY_STAT_COLUMNS
+      prev_close: 그 날 종가(원), prev_ret: 전일 대비 로그수익률, prev_range: (고가−저가)/종가,
+      daily_atr: 일 ATR(원, 창이 다 차야 값), daily_ma: 종가 이동평균(원, 창이 다 차야 값)
+    """
     d = daily.assign(day=pd.to_datetime(daily["day"]).astype("datetime64[ns]"))
     d = d.sort_values(["symbol", "day"]).reset_index(drop=True)
-    d["prev_ret"] = np.log(d["close"] / d.groupby("symbol")["close"].shift(1))
+    pc = d.groupby("symbol")["close"].shift(1)
+    d["prev_ret"] = np.log(d["close"] / pc)
     d["prev_range"] = (d["high"] - d["low"]) / d["close"]
-    d = d.rename(columns={"close": "prev_close"})[["symbol", "day", "prev_close", "prev_ret", "prev_range"]]
+    tr = pd.concat([d["high"] - d["low"], (d["high"] - pc).abs(), (d["low"] - pc).abs()], axis=1).max(axis=1)
+    sym = d["symbol"]
+    d["daily_atr"] = tr.groupby(sym).transform(lambda x: x.rolling(fp.daily_atr_window).mean())
+    d["daily_ma"] = d["close"].astype(float).groupby(sym).transform(lambda x: x.rolling(fp.daily_ma_window).mean())
+    d = d.rename(columns={"close": "prev_close"})
+    return d[["symbol", "day", *DAILY_STAT_COLUMNS]]
+
+
+def daily_stats_before(daily: pd.DataFrame, fp: FeatureParams, symbol: str, day: pd.Timestamp) -> dict[str, float]:
+    """day 보다 앞선 마지막 일봉 기준 통계 (DAILY_STAT_COLUMNS → 값, 없으면 NaN). 실시간 엔진의 장 시작 전 갱신용."""
+    st = daily_stats(daily[daily["symbol"] == symbol], fp)
+    st = st[st["day"] < pd.Timestamp(day)]
+    if st.empty:
+        return {c: float("nan") for c in DAILY_STAT_COLUMNS}
+    return {c: float(st[c].iloc[-1]) for c in DAILY_STAT_COLUMNS}
+
+
+def _merge_prev_daily(out: pd.DataFrame, daily: pd.DataFrame, day_open: pd.Series, fp: FeatureParams) -> pd.DataFrame:
+    d = daily_stats(daily, fp)
 
     left = out.assign(_row=np.arange(len(out)), _open=day_open.to_numpy(),
                       day=pd.to_datetime(out["day"]).astype("datetime64[ns]")).sort_values("day", kind="stable")
     merged = pd.merge_asof(left, d.sort_values("day"), on="day", by="symbol", allow_exact_matches=False)
     merged = merged.sort_values("_row").reset_index(drop=True)
     merged["gap"] = np.log(merged["_open"] / merged["prev_close"])
-    return merged.drop(columns=["_row", "_open", "prev_close"])
+    return merged.drop(columns=["_row", "_open"])

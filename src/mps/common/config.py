@@ -339,7 +339,7 @@ def load_market(config_dir: Path | None = None) -> Market:
 
 @dataclass(frozen=True)
 class FeatureParams:
-    """피처 창 길이 (분봉 수)."""
+    """피처 창 길이 (분봉 수, daily_* 는 거래일 수)."""
 
     atr_window: int
     opening_range_minutes: int
@@ -348,6 +348,8 @@ class FeatureParams:
     book_window: int
     vol_window: int
     rel_volume_window: int
+    daily_atr_window: int
+    daily_ma_window: int
 
 
 @dataclass(frozen=True)
@@ -416,6 +418,8 @@ def load_strategy(config_dir: Path | None = None) -> Strategy:
                 book_window=int(f["book_window"]),
                 vol_window=int(f["vol_window"]),
                 rel_volume_window=int(f["rel_volume_window"]),
+                daily_atr_window=int(f["daily_atr_window"]),
+                daily_ma_window=int(f["daily_ma_window"]),
             ),
             setups=SetupParams(
                 entry_start=parse_hhmm(s["entry_start"], "entry_start"),
@@ -445,7 +449,7 @@ def load_strategy(config_dir: Path | None = None) -> Strategy:
 
     fp = strategy.features
     windows = [fp.atr_window, fp.opening_range_minutes, fp.book_window, fp.vol_window, fp.rel_volume_window,
-               *fp.return_windows, *fp.flow_windows]
+               fp.daily_atr_window, fp.daily_ma_window, *fp.return_windows, *fp.flow_windows]
     if any(w <= 0 for w in windows):
         raise ConfigError("피처 창 길이는 양수여야 합니다")
     if not strategy.setups.entry_start < strategy.setups.entry_end:

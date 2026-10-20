@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 
 import numpy as np
@@ -13,7 +14,7 @@ from mps.common.calendar import TradingCalendar
 from mps.common.config import load_costs, load_strategy
 from mps.common.timeutil import kst, to_epoch_ns
 from mps.features.bars import BAR_COLUMNS, build_bars, daily_summary
-from mps.features.features import KEY_COLUMNS, compute_features, feature_columns
+from mps.features.features import KEY_COLUMNS, compute_features, daily_stats_before, feature_columns
 
 CAL = TradingCalendar.from_config()
 COSTS = load_costs()
@@ -150,3 +151,38 @@ def test_features_have_no_future_leak(bars_daily: tuple, cut_row: int) -> None:
     cut_day = bars.loc[cut_row, "day"]
     trunc = compute_features(bars.iloc[: cut_row + 1], daily[pd.to_datetime(daily["day"]) < cut_day], FP, N_BARS)
     pd.testing.assert_frame_equal(full.iloc[: cut_row + 1], trunc)
+
+
+# ----- 청산 계산용 일봉 값 (전일까지) -----
+
+FP2 = dataclasses.replace(FP, daily_atr_window=2, daily_ma_window=2)
+
+
+def test_daily_stats_use_only_previous_days(bars_daily: tuple) -> None:
+    bars, daily = bars_daily
+    f = compute_features(bars, daily, FP2, N_BARS)
+    d = daily.sort_values("day").reset_index(drop=True)
+    days = sorted(f["day"].unique())
+    # 셋째 날 값 = 첫째·둘째 날 일봉으로만 계산
+    tr1 = max(d.high[1] - d.low[1], abs(d.high[1] - d.close[0]), abs(d.low[1] - d.close[0]))
+    row = f[f["day"] == days[2]].iloc[0]
+    assert row["prev_close"] == d.close[1]
+    assert row["daily_ma"] == pytest.approx((d.close[0] + d.close[1]) / 2)
+    assert row["daily_atr"] == pytest.approx((d.high[0] - d.low[0] + tr1) / 2)  # 첫날 TR 은 고가−저가
+    assert f[f["day"] == days[1]]["daily_atr"].isna().all()  # 둘째 날: 일봉 1개뿐 → 창(2) 미달
+    row4 = f[f["day"] == days[3]].iloc[0]
+    tr2 = max(d.high[2] - d.low[2], abs(d.high[2] - d.close[1]), abs(d.low[2] - d.close[1]))
+    assert row4["daily_atr"] == pytest.approx((tr1 + tr2) / 2)
+    # 엔진의 장 시작 전 갱신 함수와 같은 값
+    pre = daily_stats_before(daily, FP2, "005930", pd.Timestamp(days[3]))
+    assert pre["daily_atr"] == pytest.approx(row4["daily_atr"]) and pre["prev_close"] == row4["prev_close"]
+
+
+@pytest.mark.parametrize("cut_row", [379, 380, 760, 1139])
+def test_daily_stats_have_no_future_leak(bars_daily: tuple, cut_row: int) -> None:
+    bars, daily = bars_daily
+    full = compute_features(bars, daily, FP2, N_BARS)
+    b2, d2 = _perturb_after(bars, daily, cut_row)
+    pert = compute_features(b2, d2, FP2, N_BARS)
+    cols = ["daily_atr", "daily_ma", "prev_close"]
+    pd.testing.assert_frame_equal(full[cols].iloc[: cut_row + 1], pert[cols].iloc[: cut_row + 1])

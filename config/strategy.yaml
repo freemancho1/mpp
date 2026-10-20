@@ -11,6 +11,9 @@ features:
   book_window: 5               # 호가 불균형 평균 창
   vol_window: 15               # 실현 변동성 창
   rel_volume_window: 5         # 상대 거래량(최근 평균 / 당일 평균) 창
+  # 청산 계산용 일봉 값 (전일까지의 일봉으로만 계산, 모델 입력은 아님)
+  daily_atr_window: 14         # 일 ATR 계산 거래일 수 (창이 다 차기 전에는 값 없음 → 진입하지 않는다)
+  daily_ma_window: 20          # 일봉 종가 이동평균 거래일 수 (추세 이탈 청산용)
 
 setups:
   entry_start: "09:15"         # 이 시각(분봉 끝 기준) 이후 셋업 탐지
