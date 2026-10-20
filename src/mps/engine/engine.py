@@ -5,8 +5,8 @@
 - 분봉을 닫을 때: 그날 지금까지의 체결·호가로 배치와 같은 함수(build_bars → compute_features →
   detect_setups)를 다시 부른다. 실시간·배치 피처가 같도록 구조적으로 보장하기 위해서다
   - 셋업 후보가 있으면 메타 모델로 p_win·exp_ret 을 구하고 choose_candidate → RiskManager → 수량 → 시장가 매수
-  - 보유 중이면 시간 제한·강제 청산을 확인하고 추적·본전 손절가를 올린다. 미체결 매수 잔량은 취소한다
-- 체결 틱마다: 브로커가 미체결 주문을 체결하고, 보유 중이면 손절·목표·긴급 정지를 확인해 시장가 매도
+  - 보유 중이면 긴급 정지·강제 청산(설정된 경우)을 확인하고 추적·본전 손절가를 올린다. 미체결 매수 잔량은 취소한다
+- 체결 틱마다: 브로커가 미체결 주문을 체결하고, 보유 중이면 청산 조건(ExitPlan)·긴급 정지를 확인해 시장가 매도
 - CPU 를 쓰는 피처·모델 계산과 원장 기록(SQLite)은 asyncio.to_thread 로 이벤트 루프 밖에서 돌린다
 
 백테스트와의 차이 (의도된 것)
@@ -38,7 +38,7 @@ from mps.execution.sim_broker import SimBroker
 from mps.features.bars import build_bars
 from mps.features.dataset import add_setup_onehot, model_columns, n_bars_per_day
 from mps.features.features import compute_features, feature_columns
-from mps.features.labels import force_close_bar_idx
+from mps.features.labels import entry_cutoff_bar_idx, force_close_bar_idx
 from mps.models.decision import approval_reason, choose_candidate
 from mps.models.meta import MetaModel
 from mps.models.setups import detect_setups
@@ -108,6 +108,7 @@ class Engine:
         self.open_ns = to_epoch_ns(calendar.session_open(day))
         self.n_bars = n_bars_per_day(calendar)
         self.force_idx = force_close_bar_idx(calendar)
+        self.cutoff_idx = entry_cutoff_bar_idx(calendar)
         self.bars_done = 0
         self.state = {s: SymbolState(s) for s in symbols}
         self.signals: list[dict[str, object]] = []
@@ -171,12 +172,11 @@ class Engine:
             self._io.append(("order", (st.buy_order,)))
         # 보유 포지션 관리
         if st.plan is not None:
-            if k >= st.plan.last_bar_idx or self.risk.must_liquidate(now):
-                reason = "force_close" if k >= self.force_idx else ("kill_switch" if self.risk.kill_switch_active()
-                                                                    else "time")
+            if self.risk.must_liquidate(now):
+                reason = "kill_switch" if self.risk.kill_switch_active() else "force_close"
                 await self._sell_all(st, now, reason)
             else:
-                st.plan.update_after_bar(int(bar["high"]), self.costs)
+                st.plan.update_after_bar(int(bar["high"]), self.strategy.exits, self.costs)
 
         # 셋업 후보
         events = detect_setups(feats, self.strategy.setups)
@@ -208,19 +208,21 @@ class Engine:
                                         reason == "ok", reason)))
         if pick is None or decision is None or not decision.allowed:
             return
-        if k + 1 > self.force_idx:
+        if k + 1 > self.cutoff_idx:
             return
+        atr_d = float(bar["daily_atr"])
+        if not (np.isfinite(atr_d) and atr_d > 0):
+            return  # 일 ATR(전일까지)이 없으면 손절 폭을 정할 수 없다
         chosen = cands.loc[pick]
         est_entry = slipped_price(int(bar["close"]), "buy", self.costs)
-        plan = ExitPlan.create(est_entry, float(bar["atr"]), k + 1, self.strategy.labels, self.strategy.exits,
-                               self.costs, self.force_idx)
+        plan = ExitPlan.create(est_entry, atr_d, self.strategy.exits, self.costs)
         qty = self.risk.position_size(est_entry, plan.stop, float(chosen["p_win"]), self.broker.cash_now, self.costs)
         if qty <= 0:
             return
         order = Order(symbol=st.symbol, side="buy", qty=qty, order_type="market", created_at=now,
                       tag=f"entry:{chosen['setup']}")
         st.entry = {"setup": str(chosen["setup"]), "p_win": float(chosen["p_win"]), "exp_ret": float(chosen["exp_ret"]),
-                    "atr": float(bar["atr"]), "entry_bar_idx": k + 1, "decision_ts": end_ts}
+                    "daily_atr": atr_d, "decision_ts": end_ts}
         st.buy_order = await self.broker.submit(order, now)
         self._io.append(("order", (order,)))
         if order.is_terminal:
@@ -260,8 +262,7 @@ class Engine:
             if st.plan is None:
                 self.risk.record_entry(exe.ts)
                 e = st.entry
-                st.plan = ExitPlan.create(exe.price, float(e["atr"]), int(e["entry_bar_idx"]), self.strategy.labels,
-                                          self.strategy.exits, self.costs, self.force_idx)
+                st.plan = ExitPlan.create(exe.price, float(e["daily_atr"]), self.strategy.exits, self.costs)
                 e["entry_ts"], e["entry_price"] = exe.ts, exe.price
                 self._notes.append(("info", f"{order.symbol}: 진입 {exe.qty}주 @ {exe.price}"))
             return

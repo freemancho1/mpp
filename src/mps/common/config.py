@@ -365,21 +365,21 @@ class SetupParams:
 
 
 @dataclass(frozen=True)
-class LabelParams:
-    """Triple Barrier 라벨 파라미터. 배리어는 1분봉 ATR 배수."""
-
-    upper_atr: float
-    lower_atr: float
-    min_upper_cost_mult: float
-    max_holding_minutes: int
-
-
-@dataclass(frozen=True)
 class ExitParams:
-    """청산 보조 규칙 (ATR 배수, 0 이면 사용 안 함)."""
+    """청산 규칙 = 거래 완료 기준 (mps.execution.exits). *_atr 은 일 ATR 배수, *_pct 는 고점 대비 비율(소수).
 
-    trailing_atr: float
+    시간 제한은 없다. 라벨도 같은 규칙으로 승패를 정한다. 0 인 트리거·목표는 사용하지 않는다.
+    """
+
+    hard_stop_atr: float
+    trail_atr: float
+    trail_min_pct: float
+    trail_max_pct: float
     breakeven_trigger_atr: float
+    tighten_trigger_atr: float
+    tighten_trail_atr: float
+    target_atr: float
+    trend_exit: bool
 
 
 @dataclass(frozen=True)
@@ -396,7 +396,6 @@ class Strategy:
 
     features: FeatureParams
     setups: SetupParams
-    labels: LabelParams
     exits: ExitParams
     entry: EntryParams
 
@@ -404,11 +403,11 @@ class Strategy:
 def load_strategy(config_dir: Path | None = None) -> Strategy:
     """전략 파라미터를 읽는다.
 
-    검증: 창 길이·배리어·보유 시간은 양수, entry_start < entry_end
+    검증: 창 길이는 양수, entry_start < entry_end, 청산 규칙 값 범위
     """
     data = _read_yaml("strategy.yaml", config_dir)
     try:
-        f, s, lb, ex, en = data["features"], data["setups"], data["labels"], data["exits"], data["entry"]
+        f, s, ex, en = data["features"], data["setups"], data["exits"], data["entry"]
         strategy = Strategy(
             features=FeatureParams(
                 atr_window=int(f["atr_window"]),
@@ -429,15 +428,16 @@ def load_strategy(config_dir: Path | None = None) -> Strategy:
                 vwap_pullback=dict(s["vwap_pullback"]),
                 flow_surge=dict(s["flow_surge"]),
             ),
-            labels=LabelParams(
-                upper_atr=float(lb["upper_atr"]),
-                lower_atr=float(lb["lower_atr"]),
-                min_upper_cost_mult=float(lb["min_upper_cost_mult"]),
-                max_holding_minutes=int(lb["max_holding_minutes"]),
-            ),
             exits=ExitParams(
-                trailing_atr=float(ex["trailing_atr"]),
+                hard_stop_atr=float(ex["hard_stop_atr"]),
+                trail_atr=float(ex["trail_atr"]),
+                trail_min_pct=float(ex["trail_min_pct"]),
+                trail_max_pct=float(ex["trail_max_pct"]),
                 breakeven_trigger_atr=float(ex["breakeven_trigger_atr"]),
+                tighten_trigger_atr=float(ex["tighten_trigger_atr"]),
+                tighten_trail_atr=float(ex["tighten_trail_atr"]),
+                target_atr=float(ex["target_atr"]),
+                trend_exit=bool(ex["trend_exit"]),
             ),
             entry=EntryParams(
                 min_expected_return=float(en["min_expected_return"]),
@@ -454,11 +454,15 @@ def load_strategy(config_dir: Path | None = None) -> Strategy:
         raise ConfigError("피처 창 길이는 양수여야 합니다")
     if not strategy.setups.entry_start < strategy.setups.entry_end:
         raise ConfigError("entry_start 는 entry_end 보다 앞서야 합니다")
-    lp = strategy.labels
-    if lp.upper_atr <= 0 or lp.lower_atr <= 0 or lp.max_holding_minutes <= 0 or lp.min_upper_cost_mult < 0:
-        raise ConfigError("라벨 배리어·보유 시간은 양수여야 합니다")
-    if strategy.exits.trailing_atr < 0 or strategy.exits.breakeven_trigger_atr < 0:
+    ep = strategy.exits
+    if ep.hard_stop_atr <= 0:
+        raise ConfigError("hard_stop_atr 는 양수여야 합니다 (초기 손절은 항상 있어야 한다)")
+    if min(ep.trail_atr, ep.breakeven_trigger_atr, ep.tighten_trigger_atr, ep.tighten_trail_atr, ep.target_atr) < 0:
         raise ConfigError("청산 규칙 값은 0 이상이어야 합니다")
+    if not 0 < ep.trail_min_pct <= ep.trail_max_pct < 1:
+        raise ConfigError("0 < trail_min_pct ≤ trail_max_pct < 1 이어야 합니다")
+    if ep.tighten_trigger_atr > 0 and ep.tighten_trail_atr > ep.trail_atr:
+        raise ConfigError("tighten_trail_atr 는 trail_atr 이하여야 합니다 (조임은 폭을 줄이기만 한다)")
     return strategy
 
 

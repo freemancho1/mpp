@@ -46,11 +46,14 @@ def build_event_dataset(features: pd.DataFrame, strategy: Strategy, costs: Costs
     """이벤트별로 결정 시점 피처와 라벨을 붙인 데이터셋.
 
     출력: 이벤트 컬럼 + 라벨 컬럼 + model_columns(strategy). 결정 시각(end_ts) 오름차순
+          attrs["n_censored"] = 데이터 끝까지 완료되지 않아 뺀 이벤트 수
     피처는 이벤트 분봉(row) 행에서만 가져온다 (라벨 구간 데이터는 피처에 들어가지 않는다)
     """
     events = detect_setups(features, strategy.setups)
-    labels = label_events(features, events, strategy.labels, costs, calendar)
+    labels = label_events(features, events, strategy.exits, costs, calendar)
     feats = features.iloc[labels["row"].to_numpy()][feature_columns(strategy.features)].reset_index(drop=True)
     ds = pd.concat([labels.reset_index(drop=True), feats], axis=1)
     ds = add_setup_onehot(ds)
-    return ds.sort_values(["end_ts", "setup"], kind="stable").reset_index(drop=True)
+    ds = ds.sort_values(["end_ts", "setup"], kind="stable").reset_index(drop=True)
+    ds.attrs["n_censored"] = int(labels.attrs.get("n_censored", 0))
+    return ds

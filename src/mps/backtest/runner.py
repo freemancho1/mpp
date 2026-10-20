@@ -46,7 +46,7 @@ def run_backtest_for_version(
 
     results: dict[str, object] = {"run_id": run_id, "path": str(out_dir)}
     for name in ("meta", "baseline"):
-        trades_all, days_all = [], []
+        trades_all, days_all, unreal_all = [], [], []
         for s in symbols:
             fs = features[features["symbol"] == s]
             daily = pd.read_parquet(paths["bars"] / s / "daily.parquet")
@@ -62,10 +62,12 @@ def run_backtest_for_version(
             days = sorted(fdays[(fdays >= cdays.min()) & (fdays <= cdays.max())]) if len(cdays) else []
             res = run_backtest(fs, cands, daily, strategy, costs, limits, calendar, kill, days=list(days))
             trades_all.append(res.trades)
-            days_all.extend(days)
+            days_all.extend(res.days)
+            unreal_all.append(res.unrealized)
         trades = pd.concat(trades_all, ignore_index=True)
         trades.to_parquet(out_dir / f"trades_{name}.parquet", index=False)
-        results[name] = summarize(trades, sorted(set(days_all)), limits.trading_capital, n_configs_tested)
+        unreal = pd.concat(unreal_all).groupby(level=0).sum() if unreal_all else None
+        results[name] = summarize(trades, sorted(set(days_all)), limits.trading_capital, n_configs_tested, unreal)
 
     with (out_dir / "summary.json").open("x", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=1, default=str)

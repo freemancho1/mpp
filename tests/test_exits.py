@@ -1,0 +1,141 @@
+"""청산 규칙(거래 완료 기준) 테스트: 초기 손절·추적 손절·조임·목표가·추세 이탈·갭·상태 복구."""
+
+from __future__ import annotations
+
+import dataclasses
+
+import numpy as np
+import pytest
+
+from mps.common.config import ExitParams, load_costs
+from mps.execution.exits import ExitPlan
+
+COSTS = load_costs()
+# 일 ATR 100원 기준으로 읽기 쉬운 값
+EX = ExitParams(hard_stop_atr=2.0, trail_atr=3.0, trail_min_pct=0.001, trail_max_pct=0.5, breakeven_trigger_atr=0.0,
+                tighten_trigger_atr=0.0, tighten_trail_atr=0.0, target_atr=0.0, trend_exit=False)
+
+
+def _plan(ex: ExitParams = EX, entry: int = 61300, atr: float = 100.0) -> ExitPlan:
+    return ExitPlan.create(entry, atr, ex, COSTS)
+
+
+def test_create_sets_hard_stop_on_tick_grid() -> None:
+    p = _plan(atr=33.3)                       # 61300 − 66.6 = 61233.4 → 내림 61200
+    assert p.stop == p.hard_stop == 61200 and p.stop_kind == "stop"
+    assert p.target is None and p.highest == 61300
+    assert _plan(dataclasses.replace(EX, target_atr=4.0), atr=33.3).target == 61500   # 61433.2 → 올림
+
+
+def test_create_requires_daily_atr() -> None:
+    for bad in (float("nan"), 0.0, -1.0):
+        with pytest.raises(ValueError):
+            _plan(atr=bad)
+
+
+def test_trail_follows_peak_and_never_lowers() -> None:
+    p = _plan()
+    p.update_after_bar(62000, EX, COSTS)      # 고점 62000 − 300 = 61700 > 초기 손절 61100
+    assert (p.stop, p.stop_kind) == (61700, "trail")
+    p.update_after_bar(61500, EX, COSTS)      # 고점 그대로 → 손절가 유지
+    assert p.stop == 61700
+    p.new_day(500.0, 61000, float("nan"), EX, COSTS)   # ATR 이 커져도 손절가를 내리지 않는다
+    assert p.stop == 61700
+
+
+def test_trail_width_is_clamped_by_pct() -> None:
+    wide = dataclasses.replace(EX, trail_atr=50.0, trail_max_pct=0.02)     # 5000원 → 고점의 2% 로 제한
+    p = _plan(wide)
+    p.update_after_bar(70000, wide, COSTS)
+    assert p.stop == 70000 - 1400
+    fixed = dataclasses.replace(EX, trail_atr=0.0, trail_min_pct=0.15, trail_max_pct=0.15)   # 고정 15%
+    q = _plan(fixed)
+    q.update_after_bar(80000, fixed, COSTS)
+    assert q.stop == 68000
+
+
+def test_breakeven_and_tighten() -> None:
+    ex = dataclasses.replace(EX, breakeven_trigger_atr=1.5, tighten_trigger_atr=4.0, tighten_trail_atr=1.0)
+    p = _plan(ex)
+    p.update_after_bar(61400, ex, COSTS)      # +100: 아직 조건 없음
+    assert p.stop == 61100
+    p.update_after_bar(61500, ex, COSTS)      # +200 ≥ 150: 본전(비용 포함) 61500 > 추적 61200
+    assert p.stop_kind == "breakeven" and p.stop == p.breakeven == 61500
+    p.update_after_bar(61800, ex, COSTS)      # +500 ≥ 400: 추적 배수 1 → 61700
+    assert (p.stop, p.stop_kind) == (61700, "trail")
+
+
+def test_check_bar_priorities() -> None:
+    ex = dataclasses.replace(EX, target_atr=4.0)          # 목표 61700, 손절 61100
+    p = _plan(ex)
+    assert p.check_bar(61300, 61800, 61000, 61400) == (61100, "stop")     # 같은 분봉 둘 다 → 손절
+    assert p.check_bar(60900, 61000, 60800, 60900) == (61100, "stop")     # 진입 분봉: 시가 갭 판정 안 함
+    assert p.check_bar(61300, 61800, 61200, 61400) == (61700, "target")
+    p.update_after_bar(61300, ex, COSTS)
+    assert p.check_bar(60900, 61000, 60800, 60900) == (60900, "stop_gap")
+    assert p.check_bar(61900, 62000, 61800, 61900) == (61900, "target_gap")
+    assert p.check_bar(61300, 61400, 61200, 61300) is None
+
+
+def test_no_time_based_exit() -> None:
+    p = _plan()
+    for _ in range(5000):                     # 아무리 오래 보유해도 매매 조건이 없으면 청산하지 않는다
+        assert p.check_bar(61300, 61400, 61200, 61300) is None
+        p.update_after_bar(61400, EX, COSTS)
+
+
+def test_trend_exit_next_day_open() -> None:
+    ex = dataclasses.replace(EX, trend_exit=True)
+    p = _plan(ex)
+    p.new_day(100.0, prev_close=61500, daily_ma=61400, ex=ex, costs=COSTS)   # 종가 ≥ 이동평균 → 유지
+    assert p.pending_exit is None
+    p.new_day(100.0, prev_close=61300, daily_ma=61400, ex=ex, costs=COSTS)   # 종가 < 이동평균 → 다음 시가
+    assert p.check_bar(61200, 61300, 61150, 61250) == (61200, "trend_exit")
+    assert p.check_price(61250) == "trend_exit"
+    q = _plan()
+    q.new_day(100.0, prev_close=61300, daily_ma=61400, ex=EX, costs=COSTS)   # 규칙을 끄면 무시
+    assert q.pending_exit is None
+
+
+def test_new_day_narrower_atr_raises_stop() -> None:
+    p = _plan()
+    p.update_after_bar(62000, EX, COSTS)      # 61700
+    p.new_day(50.0, 62000, float("nan"), EX, COSTS)   # 추적 폭 150 → 61850 → 호가단위 내림 61800
+    assert p.stop == 61800 and p.atr == 50.0
+    p.new_day(float("nan"), 62000, float("nan"), EX, COSTS)   # 일 ATR 이 없으면 이전 값 유지
+    assert p.atr == 50.0
+
+
+def test_state_round_trip() -> None:
+    p = _plan(dataclasses.replace(EX, target_atr=4.0))
+    p.update_after_bar(62000, EX, COSTS)
+    q = ExitPlan.from_state(p.to_state())
+    assert q == p
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_scan_bars_matches_bar_by_bar(seed: int) -> None:
+    rng = np.random.default_rng(seed)
+    ex = dataclasses.replace(EX, hard_stop_atr=float(rng.uniform(1, 4)), trail_atr=float(rng.uniform(1, 5)),
+                             trail_min_pct=0.002, trail_max_pct=0.05, breakeven_trigger_atr=float(rng.choice([0, 1.5])),
+                             tighten_trigger_atr=float(rng.choice([0, 3])), tighten_trail_atr=1.0,
+                             target_atr=float(rng.choice([0, 6])))
+    n = 400
+    close = np.round(61300 + np.cumsum(rng.normal(0, 40, n)) / 100) * 100
+    o = np.concatenate([[61300], close[:-1]]).astype(np.int64)
+    h = (np.maximum(o, close) + rng.integers(0, 3, n) * 100).astype(np.int64)
+    lo = (np.minimum(o, close) - rng.integers(0, 3, n) * 100).astype(np.int64)
+    c = close.astype(np.int64)
+
+    a, b = _plan(ex), _plan(ex)
+    want = None
+    for t in range(n):
+        r = a.check_bar(int(o[t]), int(h[t]), int(lo[t]), int(c[t]))
+        if r is not None:
+            want = (t, r[0], r[1])
+            break
+        a.update_after_bar(int(h[t]), ex, COSTS)
+    got = b.scan_bars(o, h, lo, c, ex, COSTS)
+    assert got == want
+    if want is not None:
+        assert (b.stop, b.stop_kind, b.highest) == (a.stop, a.stop_kind, a.highest)

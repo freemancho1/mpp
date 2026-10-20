@@ -113,6 +113,8 @@ def run_training(
         "base": str(paths.base),
         "n_days": len(days),
         "n_events": int(len(events)),
+        "n_censored": int(events.attrs.get("n_censored", 0)),  # 데이터 끝까지 완료되지 않아 뺀 이벤트
+        "median_holding_days": float(events["holding_days"].median()) if len(events) else float("nan"),
         "n_folds": len(folds),
     }
     if not oos.empty:
