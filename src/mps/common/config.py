@@ -82,7 +82,7 @@ class Costs:
 
 @dataclass(frozen=True)
 class RiskLimits:
-    """리스크 한도. 비율은 소수, force_close_time 은 KST "HH:MM"."""
+    """리스크 한도. 비율은 소수, force_close_time 은 KST "HH:MM" 또는 None(강제 청산 안 함)."""
 
     daily_loss_limit_rate: float
     max_trades_per_day: int
@@ -90,7 +90,7 @@ class RiskLimits:
     max_concurrent_positions: int
     max_weight_per_symbol: float
     max_weight_per_sector: float
-    force_close_time: str
+    force_close_time: str | None
     kill_switch_file: str
     trading_capital: int
     risk_per_trade_rate: float
@@ -263,7 +263,7 @@ def load_risk_limits(config_dir: Path | None = None) -> RiskLimits:
             max_concurrent_positions=int(data["max_concurrent_positions"]),
             max_weight_per_symbol=float(data["max_weight_per_symbol"]),
             max_weight_per_sector=float(data["max_weight_per_sector"]),
-            force_close_time=str(data["force_close_time"]),
+            force_close_time=None if data["force_close_time"] is None else str(data["force_close_time"]),
             kill_switch_file=str(data["kill_switch_file"]),
             trading_capital=int(data["trading_capital"]),
             risk_per_trade_rate=float(data["risk_per_trade_rate"]),
@@ -280,7 +280,8 @@ def load_risk_limits(config_dir: Path | None = None) -> RiskLimits:
     for name in ("max_weight_per_symbol", "max_weight_per_sector"):
         if not 0 < getattr(limits, name) <= 1:
             raise ConfigError(f"{name} 는 0 초과 1 이하여야 합니다: {getattr(limits, name)}")
-    parse_hhmm(limits.force_close_time, "force_close_time")
+    if limits.force_close_time is not None:
+        parse_hhmm(limits.force_close_time, "force_close_time")
     if limits.trading_capital <= 0:
         raise ConfigError(f"trading_capital 은 양수여야 합니다: {limits.trading_capital}")
     if not 0 < limits.risk_per_trade_rate < limits.daily_loss_limit_rate:

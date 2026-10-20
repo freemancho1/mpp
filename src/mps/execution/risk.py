@@ -78,10 +78,11 @@ class RiskManager:
         return int(math.floor(self.capital * self.limits.daily_loss_limit_rate))
 
     def must_liquidate(self, now: dt.datetime) -> bool:
-        """보유 포지션을 지금 청산해야 하면 True (긴급 정지 또는 강제 청산 시각 이후)."""
+        """보유 포지션을 지금 청산해야 하면 True (긴급 정지, 또는 강제 청산을 쓸 때 그 시각 이후)."""
         if self.kill_switch_active():
             return True
-        return now >= self.calendar.force_close_at(kst_date(now))
+        fc = self.calendar.force_close_at(kst_date(now))
+        return fc is not None and now >= fc
 
     # ----- 판정 -----
 
@@ -96,7 +97,7 @@ class RiskManager:
         if self.kill_switch_active():
             st.halted_reason = st.halted_reason or "kill_switch"
             return RiskDecision(False, "kill_switch")
-        if not self.calendar.is_before_force_close(now):
+        if not self.calendar.is_before_entry_cutoff(now):
             return RiskDecision(False, "outside_session")
         if st.halted_reason:
             return RiskDecision(False, f"halted:{st.halted_reason}")

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from mps.common.calendar import TradingCalendar
-from mps.common.config import load_costs, load_risk_limits
+from mps.common.config import load_costs, load_market, load_risk_limits
 from mps.common.timeutil import NaiveDatetimeError, kst
 from mps.execution.ledger import Ledger
 from mps.execution.orders import TERMINAL, Execution, Order, OrderStateError, OrderStatus
@@ -159,6 +159,15 @@ def test_outside_session_blocked(risk: RiskManager) -> None:
 def test_force_close_triggers_liquidation(risk: RiskManager) -> None:
     assert not risk.must_liquidate(T(15, 14, 59))
     assert risk.must_liquidate(T(15, 15))
+
+
+def test_no_force_close_only_kill_switch_liquidates(risk: RiskManager) -> None:
+    lim = dataclasses.replace(LIMITS, force_close_time=None)
+    r = RiskManager(lim, TradingCalendar(load_market(), None), risk.kill_switch_path, capital=10_000_000)
+    assert not r.must_liquidate(T(15, 19, 59))
+    assert r.check_entry(T(15, 19), "005930", set()).allowed
+    r.kill_switch_path.touch()
+    assert r.must_liquidate(T(10, 0))
 
 
 def test_max_trades_per_day(risk: RiskManager) -> None:

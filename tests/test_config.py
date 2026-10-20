@@ -158,3 +158,8 @@ def test_unknown_mode_is_error_not_live(config_dir: Path, value: object) -> None
 def test_live_only_when_explicitly_set(config_dir: Path) -> None:
     _edit(config_dir, "trading_mode.yaml", mode="live")
     assert cfg.is_live(config_dir) is True
+
+
+def test_force_close_time_may_be_null(config_dir: Path) -> None:
+    _edit(config_dir, "risk_limits.yaml", force_close_time=None)
+    assert cfg.load_risk_limits(config_dir).force_close_time is None
