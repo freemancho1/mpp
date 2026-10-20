@@ -1,5 +1,5 @@
 # 전략 파라미터 (피처·셋업·청산·진입)
-# - 1단계는 롱 전용이다 (공매도 없음). 포지션은 청산 조건이 충족될 때까지 여러 날 보유할 수 있다
+# - 1단계는 롱 전용이다 (공매도 없음). 당일 청산이다 (risk_limits.yaml force_close_time)
 # - 셋업·피처는 분봉 기준("atr" 은 1분봉 ATR, 원), 청산 폭은 일 ATR 기준이다
 # - 시각은 KST "HH:MM"
 
@@ -32,19 +32,20 @@ setups:
     flow_threshold: 0.15       # (매수−매도)/전체 체결량
     book_threshold: 0.15       # (매수잔량−매도잔량)/전체잔량
 
-# 청산 규칙 = 거래 완료 기준 (라벨 승패도 같은 규칙). 시간 제한·장 마감 청산은 완료 기준이 아니다
+# 청산 규칙 = 기준 청산 정책 (라벨 승패도 같은 규칙). 장 마감 청산은 리스크 계층(force_close_time)이 맡는다
 # - *_atr 은 일 ATR(전일까지 daily_atr_window 일) 배수, *_pct 는 고점 대비 비율
 # - 포지션 크기는 초기 손절가 기준으로 정한다 (risk_limits.yaml risk_per_trade_rate)
+# - 당일 청산이라 폭을 장중 크기로 둔다 (2026-10-20 검증의 당일 청산 실험값). 여러 날 보유를 쓸 때는 더 넓힌다
 exits:
-  hard_stop_atr: 2.0           # ① 초기 손절 = 진입가 − 2 × 일 ATR
-  trail_atr: 3.0               # ② 추적 폭 = 3 × 일 ATR (진입 후 최고가 기준)
-  trail_min_pct: 0.03          #    추적 폭 하한 (고점 대비). 고정 % 로 쓰려면 trail_atr: 0 과 min=max
+  hard_stop_atr: 0.5           # ① 초기 손절 = 진입가 − 0.5 × 일 ATR
+  trail_atr: 0.5               # ② 추적 폭 = 0.5 × 일 ATR (진입 후 최고가 기준)
+  trail_min_pct: 0.002         #    추적 폭 하한 (고점 대비). 고정 % 로 쓰려면 trail_atr: 0 과 min=max
   trail_max_pct: 0.15          #    추적 폭 상한 (고점 대비)
-  breakeven_trigger_atr: 1.5   # ③ 고점이 진입가 + 1.5 × 일 ATR 이상이면 손절가를 본전(비용 포함)으로
-  tighten_trigger_atr: 4.0     #    고점이 진입가 + 4 × 일 ATR 이상이면 추적 배수를 아래 값으로 좁힌다
-  tighten_trail_atr: 2.0       #    (trail_atr 이하)
+  breakeven_trigger_atr: 0.3   # ③ 고점이 진입가 + 0.3 × 일 ATR 이상이면 손절가를 본전(비용 포함)으로
+  tighten_trigger_atr: 1.0     #    고점이 진입가 + 1 × 일 ATR 이상이면 추적 배수를 아래 값으로 좁힌다
+  tighten_trail_atr: 0.3       #    (trail_atr 이하)
   target_atr: 0                # ④ 목표가 배수 (0 이면 목표가 없음, 추적 손절이 이익 실현을 맡는다)
-  trend_exit: false            # ⑤ 전일 종가 < 전일까지 daily_ma_window 일 이동평균이면 다음 날 시가 청산
+  trend_exit: false            # ⑤ 전일 종가 < 전일까지 daily_ma_window 일 이동평균이면 다음 날 시가 청산 (여러 날 보유용)
 entry:
   min_expected_return: 0.0005  # 비용 차감 후 기대수익률이 이 값을 넘을 때만 진입
   min_win_prob: 0.0            # 추가 승률 하한 (0 이면 사용 안 함)

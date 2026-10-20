@@ -9,11 +9,14 @@
 - 체결 틱마다: 브로커가 미체결 주문을 체결하고, 보유 중이면 청산 조건(ExitPlan)·긴급 정지를 확인해 시장가 매도
 - CPU 를 쓰는 피처·모델 계산과 원장 기록(SQLite)은 asyncio.to_thread 로 이벤트 루프 밖에서 돌린다
 
-여러 날 보유
-- 엔진은 하루 단위다. 장 마감 때 보유 중인 포지션은 carry_out() 으로 넘기고(원장 carry 표에도 저장),
-  다음 거래일 엔진이 carry 로 받는다. 받을 때 전일까지의 일봉 값으로 ExitPlan.new_day 를 부르고,
-  브로커 잔고와 대조한다 (불일치는 critical 알림. 청산 계획 없는 보유는 평균 원가 기준 계획을 새로 만든다)
-- 강제 청산 시각이 설정돼 있으면(리스크 계층) 그 시각에 청산하고, 없으면 청산 조건이 충족될 때까지 보유한다
+장 마감 청산과 이월
+- 강제 청산 시각이 설정돼 있으면(리스크 계층, 기본 15:15) 그 시각 이후 분봉마다 시장가 청산을 낸다.
+  접속매매에서 다 체결되지 않은 수량은 종가 단일가에서 체결된다 (모의 브로커 규칙)
+- 그래도 남은 포지션(하한가·체결 부족)은 carry_out() 으로 넘기고(원장 carry 표에도 저장) critical 알림을 보낸다.
+  다음 거래일 엔진은 강제 청산을 쓰는 경우 그 포지션을 첫 체결 틱에 바로 청산한다 (exit_reason carry_close)
+- 강제 청산이 없으면(force_close_time null) 청산 조건이 충족될 때까지 여러 날 보유한다.
+  carry 를 받을 때 전일까지의 일봉 값으로 ExitPlan.new_day 를 부른다
+- 어느 경우든 carry 는 브로커 잔고와 대조한다 (불일치는 critical 알림. 청산 계획 없는 보유는 평균 원가 기준 계획을 새로 만든다)
 
 백테스트와의 차이 (의도된 것)
 - 진입·청산 체결은 다음 체결 틱 기준이다 (백테스트는 다음 분봉 시가·배리어 가격 기준)
@@ -119,6 +122,7 @@ class Engine:
         self.cutoff_idx = entry_cutoff_bar_idx(calendar)
         self.bars_done = 0
         self.state = {s: SymbolState(s) for s in symbols}
+        self._carry_close: set[str] = set()   # 강제 청산을 쓸 때 전일에서 넘어온 포지션: 첫 체결에 청산
         self.signals: list[dict[str, object]] = []
         self.trades: list[dict[str, object]] = []
         self._io: list[tuple[str, tuple[object, ...]]] = []
@@ -152,7 +156,11 @@ class Engine:
             st.entry = dict(c["entry"])  # type: ignore[arg-type]
             st.realized_mark = int(c["realized_mark"])  # type: ignore[call-overload]
             st.plan.new_day(stats["daily_atr"], stats["prev_close"], stats["daily_ma"], ex, self.costs)
-            self._notes.append(("info", f"{s}: 이월 보유 {qty}주, 손절가 {st.plan.stop:,} ({st.plan.stop_kind})"))
+            if self.force_idx is not None:
+                self._carry_close.add(s)
+                self._notes.append(("critical", f"{s}: 전일 장 마감에 청산되지 않은 {qty}주. 첫 체결에 청산합니다"))
+            else:
+                self._notes.append(("info", f"{s}: 이월 보유 {qty}주, 손절가 {st.plan.stop:,} ({st.plan.stop_kind})"))
 
     def carry_out(self) -> dict[str, dict[str, object]]:
         """장 마감 기준 보유 상태 (다음 거래일 엔진의 carry 입력)."""
@@ -172,7 +180,8 @@ class Engine:
         for st in self.state.values():
             if self.broker.position(st.symbol).qty > 0:
                 if self.force_idx is not None:
-                    self._notes.append(("critical", f"{st.symbol}: 장 마감까지 청산되지 않은 포지션이 있습니다"))
+                    self._notes.append(("critical", f"{st.symbol}: 장 마감까지 청산되지 않은 포지션"
+                                                    f" {self.broker.position(st.symbol).qty}주. 다음 거래일 첫 체결에 청산합니다"))
                 elif st.plan is not None:
                     self._notes.append(("info", f"{st.symbol}: 보유 이월 {self.broker.position(st.symbol).qty}주,"
                                                 f" 손절가 {st.plan.stop:,}"))
@@ -291,7 +300,7 @@ class Engine:
     async def _check_exit_on_tick(self, st: SymbolState, now: dt.datetime, price: int) -> None:
         if st.plan is None or (st.sell_order is not None and not st.sell_order.is_terminal):
             return
-        reason = st.plan.check_price(price)
+        reason = "carry_close" if st.symbol in self._carry_close else st.plan.check_price(price)
         if reason is None and self.risk.kill_switch_active():
             reason = "kill_switch"
         if reason is not None:
@@ -306,6 +315,7 @@ class Engine:
         order = Order(symbol=st.symbol, side="sell", qty=qty, order_type="market", created_at=now, tag=f"exit:{reason}")
         st.sell_order = await self.broker.submit(order, now)
         st.entry["exit_reason"] = reason
+        self._carry_close.discard(st.symbol)
         self._io.append(("order", (order,)))
         if order.is_terminal:
             self._notes.append(("critical", f"{st.symbol}: 매도 주문 거부 {order.reject_reason}"))

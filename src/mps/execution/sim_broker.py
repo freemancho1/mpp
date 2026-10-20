@@ -5,7 +5,9 @@
 - 지정가 매수: 틱 가격 ≤ 지정가일 때 틱 가격으로. 지정가 매도: 틱 가격 ≥ 지정가일 때 틱 가격으로
 - 상한가에 닿은 틱에서는 매수가, 하한가에 닿은 틱에서는 매도가 체결되지 않는다 (체결 불가 가정)
 - 한 틱에서 가져갈 수 있는 수량 = max(1, floor(틱 수량 × max_participation_rate)). 넘는 수량은 부분체결로 남는다
-- 단일가 체결(side 0)은 무시한다 (시가·종가 동시호가 참여는 모델링하지 않음)
+- 단일가 체결(side 0, 시가·종가 동시호가): 미체결 시장가 주문만 그 단일가로 체결한다 (슬리피지 없음, 같은 수량 상한)
+  - 장 마감 강제 청산이 접속매매 중 다 체결되지 않았을 때 남은 수량이 종가 단일가에서 체결되는 경로다
+  - 지정가 주문의 동시호가 참여는 모델링하지 않는다
 - 수수료·거래세는 mps.common.costs 규칙(원 미만 절사)으로 현금에 반영한다
 
 주문 검증 (접수 거부 사유)
@@ -143,8 +145,9 @@ class SimBroker(Broker):
     def on_trade(self, symbol: str, ts: dt.datetime, price: int, qty: int, side: int) -> list[Execution]:
         """시장 체결 틱 1건을 받아 미체결 주문을 체결한다. 반환: 이번에 생긴 체결 목록."""
         self._last_price[symbol] = price
-        if side == 0 or symbol not in self._limits:
+        if symbol not in self._limits:
             return []
+        auction = side == 0
         lower, upper = self._limits[symbol]
         capacity = max(1, math.floor(qty * self.costs.max_participation_rate))
         done: list[Execution] = []
@@ -152,7 +155,9 @@ class SimBroker(Broker):
             order = self._orders[oid]
             if order.symbol != symbol or capacity <= 0:
                 continue
-            fill_px = self._fill_price(order, price, lower, upper)
+            if auction and order.order_type != "market":
+                continue
+            fill_px = self._fill_price(order, price, lower, upper, auction)
             if fill_px is None:
                 continue
             q = min(order.remaining, capacity)
@@ -174,15 +179,19 @@ class SimBroker(Broker):
                 cb(order, exe)
         return done
 
-    def _fill_price(self, order: Order, price: int, lower: int, upper: int) -> int | None:
+    def _fill_price(self, order: Order, price: int, lower: int, upper: int, auction: bool = False) -> int | None:
         if order.side == "buy":
             if price >= upper:
                 return None
+            if auction:
+                return price
             if order.order_type == "market":
                 return min(slipped_price(price, "buy", self.costs), upper)
             return price if price <= (order.limit_price or 0) else None
         if price <= lower:
             return None
+        if auction:
+            return price
         if order.order_type == "market":
             return max(slipped_price(price, "sell", self.costs), lower)
         return price if price >= (order.limit_price or 0) else None

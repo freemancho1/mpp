@@ -309,11 +309,21 @@ def test_buy_not_filled_at_upper_limit_and_sell_not_at_lower() -> None:
     assert s.status == OrderStatus.FILLED and s.executions[0].price == 61100
 
 
-def test_auction_trades_are_ignored() -> None:
+def test_auction_fills_market_orders_only_at_single_price() -> None:
+    # 단일가(side 0): 시장가는 그 가격 그대로(슬리피지 없음), 지정가는 참여하지 않는다
     b = _broker()
-    o = _submit(b, _order(qty=1))
-    assert not b.on_trade("005930", T(10, 0, 1), 61200, 1000, 0)
-    assert o.status == OrderStatus.ACCEPTED
+    lim = _submit(b, _order(qty=1, order_type="limit", limit_price=61500))
+    mkt = _submit(b, _order(qty=3))
+    b.on_trade("005930", T(15, 30), 61200, 1000, 0)
+    assert lim.status == OrderStatus.ACCEPTED
+    assert mkt.status == OrderStatus.FILLED and mkt.executions[0].price == 61200
+    # 종가 단일가에서 남은 청산 수량이 체결된다 (수량 상한은 접속매매와 같음: 10주 × 0.2 = 2주)
+    s = _submit(b, _order(qty=3, side="sell"))
+    b.on_trade("005930", T(15, 30), 61300, 10, 0)
+    assert s.status == OrderStatus.PARTIALLY_FILLED and s.filled_qty == 2 and s.executions[0].price == 61300
+    # 하한가 단일가에서는 매도가 체결되지 않는다
+    lower, _ = b.limits("005930")
+    assert not b.on_trade("005930", T(15, 30), lower, 1000, 0)
 
 
 def test_rejections() -> None:
