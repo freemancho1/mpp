@@ -1,4 +1,7 @@
-"""거래 원장 (SQLite). 신호·주문·체결·거래(왕복) 기록.
+"""거래 원장 (SQLite). 신호·주문·체결·거래(왕복)·이월 포지션 상태 기록.
+
+이월 포지션 상태(carry): 장 마감 때 보유 중인 포지션의 청산 계획(ExitPlan 상태)과 진입 정보를 저장한다.
+다음 거래일 엔진(또는 재시작한 엔진)이 load_carry 로 복구한다. 같은 거래일·종목은 마지막 저장값이 이긴다.
 
 시각은 KST ISO 문자열(+09:00)과 epoch ns 를 함께 저장한다. 이 모듈은 블로킹 I/O 이므로
 실시간 엔진에서는 asyncio.to_thread 로 부른다.
@@ -7,6 +10,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import sqlite3
 from pathlib import Path
 
@@ -33,11 +37,23 @@ CREATE TABLE IF NOT EXISTS trades (
     entry_ts TEXT NOT NULL, exit_ts TEXT NOT NULL, qty INTEGER NOT NULL,
     entry_price REAL NOT NULL, exit_price REAL NOT NULL, net_pnl INTEGER NOT NULL, exit_reason TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS carry (
+    day TEXT NOT NULL, symbol TEXT NOT NULL, plan TEXT, entry TEXT, realized_mark INTEGER NOT NULL,
+    PRIMARY KEY (day, symbol)
+);
 """
+
+_DT_KEYS = ("entry_ts",)  # 진입 정보 중 datetime 으로 되돌릴 키
 
 
 def _iso(t: dt.datetime) -> str:
     return to_kst(t).isoformat()
+
+
+def _iso_default(v: object) -> object:
+    if isinstance(v, dt.datetime):
+        return _iso(v)
+    raise TypeError(f"JSON 으로 저장할 수 없는 값입니다: {v!r}")
 
 
 class Ledger:
@@ -88,6 +104,40 @@ class Ledger:
                 "INSERT INTO trades (symbol, setup, entry_ts, exit_ts, qty, entry_price, exit_price, net_pnl,"
                 " exit_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (symbol, setup, _iso(entry_ts), _iso(exit_ts), qty, entry_price, exit_price, net_pnl, exit_reason))
+
+    def save_carry(self, day: dt.date, symbols: list[str], carry: dict[str, dict[str, object]]) -> None:
+        """day 장 마감 기준 이월 상태를 저장한다. carry 에 없는 종목은 보유 없음으로 기록한다.
+
+        입력: day, symbols (엔진이 다룬 종목), carry (종목 → {"plan": ExitPlan 상태 dict, "entry": dict,
+              "realized_mark": int})
+        """
+        with self.conn:
+            for s in symbols:
+                c = carry.get(s)
+                plan = json.dumps(c["plan"]) if c else None
+                entry = json.dumps(c["entry"], default=_iso_default, ensure_ascii=False) if c else None
+                mark = int(c["realized_mark"]) if c else 0  # type: ignore[call-overload]
+                self.conn.execute("INSERT OR REPLACE INTO carry VALUES (?, ?, ?, ?, ?)",
+                                  (day.isoformat(), s, plan, entry, mark))
+
+    def load_carry(self, before: dt.date | None = None) -> tuple[dt.date | None, dict[str, dict[str, object]]]:
+        """가장 최근(before 가 있으면 그 날 이전) 장 마감 기준 이월 상태. 출력: (기준일 또는 None, 종목 → 상태)."""
+        q = "SELECT MAX(day) FROM carry" + (" WHERE day < ?" if before else "")
+        row = self.conn.execute(q, (before.isoformat(),) if before else ()).fetchone()
+        if row is None or row[0] is None:
+            return None, {}
+        day = dt.date.fromisoformat(row[0])
+        out: dict[str, dict[str, object]] = {}
+        for sym, plan, entry, mark in self.conn.execute(
+                "SELECT symbol, plan, entry, realized_mark FROM carry WHERE day = ?", (row[0],)):
+            if plan is None:
+                continue
+            e = json.loads(entry)
+            for k in _DT_KEYS:
+                if isinstance(e.get(k), str):
+                    e[k] = dt.datetime.fromisoformat(e[k])
+            out[sym] = {"plan": json.loads(plan), "entry": e, "realized_mark": int(mark)}
+        return day, out
 
     def query(self, sql: str, params: tuple[object, ...] = ()) -> list[tuple[object, ...]]:
         """읽기 전용 조회 도우미."""

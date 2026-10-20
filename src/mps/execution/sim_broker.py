@@ -55,6 +55,9 @@ class SimBroker(Broker):
     def on_fill(self, callback: FillCallback) -> None:
         self._callbacks.append(callback)
 
+    def off_fill(self, callback: FillCallback) -> None:
+        self._callbacks = [c for c in self._callbacks if c != callback]
+
     async def submit(self, order: Order, now: dt.datetime) -> Order:
         self._orders[order.order_id] = order
         reason = self._validate(order)

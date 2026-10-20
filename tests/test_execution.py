@@ -152,13 +152,16 @@ def test_kill_switch_blocks_and_halts(risk: RiskManager) -> None:
 
 def test_outside_session_blocked(risk: RiskManager) -> None:
     assert risk.check_entry(T(8, 59), "005930", set()).reason == "outside_session"
-    assert risk.check_entry(T(15, 15), "005930", set()).reason == "outside_session"
+    assert risk.check_entry(T(15, 20), "005930", set()).reason == "outside_session"   # 종가 동시호가부터
     assert risk.check_entry(kst(dt.date(2026, 10, 18), dt.time(10, 0)), "005930", set()).reason == "outside_session"
 
 
 def test_force_close_triggers_liquidation(risk: RiskManager) -> None:
-    assert not risk.must_liquidate(T(15, 14, 59))
-    assert risk.must_liquidate(T(15, 15))
+    lim = dataclasses.replace(LIMITS, force_close_time="15:15")
+    r = RiskManager(lim, TradingCalendar(load_market(), "15:15"), risk.kill_switch_path, capital=10_000_000)
+    assert not r.must_liquidate(T(15, 14, 59))
+    assert r.must_liquidate(T(15, 15))
+    assert r.check_entry(T(15, 15), "005930", set()).reason == "outside_session"
 
 
 def test_no_force_close_only_kill_switch_liquidates(risk: RiskManager) -> None:
@@ -370,3 +373,16 @@ def test_ledger_roundtrip(tmp_path: Path) -> None:
         assert led.query("SELECT status, filled_qty FROM orders") == [("filled", 2)]
         assert led.query("SELECT ts FROM signals")[0][0].endswith("+09:00")
         assert led.query("SELECT COUNT(*) FROM executions") == [(1,)]
+
+
+def test_ledger_carry_round_trip() -> None:
+    led = Ledger(":memory:")
+    assert led.load_carry() == (None, {})
+    d1, d2 = dt.date(2026, 10, 19), dt.date(2026, 10, 20)
+    entry = {"setup": "orb", "p_win": 0.7, "entry_ts": kst(d1, dt.time(10, 1)), "entry_price": 61300}
+    led.save_carry(d1, ["005930", "000660"], {"005930": {"plan": {"stop": 61100}, "entry": entry, "realized_mark": 5}})
+    led.save_carry(d2, ["005930", "000660"], {})                       # 둘째 날 장 마감: 보유 없음
+    day, carry = led.load_carry(before=d2)
+    assert day == d1 and set(carry) == {"005930"}                       # 보유 없던 종목은 복구하지 않는다
+    assert carry["005930"]["entry"] == entry and carry["005930"]["realized_mark"] == 5
+    assert led.load_carry() == (d2, {})

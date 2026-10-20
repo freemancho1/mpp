@@ -1,8 +1,9 @@
-"""실시간 엔진 리플레이 테스트: 배치와의 신호 일치, 긴급 정지, 모의 전용 실행, 한도 준수."""
+"""실시간 엔진 리플레이 테스트: 배치와의 신호 일치, 긴급 정지, 모의 전용 실행, 한도 준수, 여러 날 보유·복구."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime as dt
 from pathlib import Path
 
@@ -12,11 +13,21 @@ import pytest
 from mps.collect.storage import list_days, read_day
 from mps.collect.synthetic import run_generation
 from mps.common.calendar import TradingCalendar
-from mps.common.config import SYNTHETIC, load_costs, load_model_config, load_paths, load_risk_limits, load_strategy
+from mps.common.config import (
+    SYNTHETIC,
+    load_costs,
+    load_market,
+    load_model_config,
+    load_paths,
+    load_risk_limits,
+    load_strategy,
+)
 from mps.common.timeutil import kst, to_epoch_ns
 from mps.engine.engine import Engine
 from mps.engine.feed import ReplayFeed
 from mps.engine.replay import LiveModeError, run_replay
+from mps.execution.exits import ExitPlan
+from mps.execution.ledger import Ledger
 from mps.execution.risk import RiskManager
 from mps.execution.sim_broker import SimBroker
 from mps.features.bars import build_bar_dataset
@@ -28,10 +39,15 @@ from mps.notify.notifier import LogNotifier
 
 pytestmark = pytest.mark.slow
 
-CAL = TradingCalendar.from_config()
+CAL = TradingCalendar.from_config()                   # 설정 기본값: 강제 청산 없음 (여러 날 보유)
+CAL_FC = TradingCalendar(load_market(), "15:15")      # 강제 청산을 쓰는 경우
 COSTS = load_costs()
 LIMITS = load_risk_limits()
+LIMITS_FC = dataclasses.replace(LIMITS, force_close_time="15:15")
 ST = load_strategy()
+# 학습용: 30일 데이터 안에서 라벨이 완료되도록 청산 폭을 좁힌다
+ST_T = dataclasses.replace(ST, exits=dataclasses.replace(ST.exits, hard_stop_atr=0.5, trail_atr=0.5,
+                                                         trail_min_pct=0.002, tighten_trail_atr=0.3))
 SPEC, _ = load_model_config()
 
 
@@ -51,21 +67,23 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> dict[str, object]:
     paths = load_paths(dataset=SYNTHETIC, variant="eng")
     bars, daily = build_bar_dataset(paths["raw_ticks"], paths["raw_orderbook"], paths["bars"], "005930", CAL)
     feats = compute_features(bars, daily, ST.features, n_bars_per_day(CAL))
-    events = build_event_dataset(feats, ST, COSTS, CAL)
+    events = build_event_dataset(feats, ST_T, COSTS, CAL)
     days = list_days(paths["raw_ticks"], "005930")
     train = events[pd.to_datetime(events["day"]) < pd.Timestamp(days[25])]
     model = MetaModel(SPEC, model_columns(ST)).fit(train)
+    model.save(paths["models"] / "m1" / "final", extra={"version": "m1"})
     yield {"root": root, "paths": paths, "daily": daily, "model": model, "days": days}
     mp.undo()
 
 
-def _engine(world, day, model, kill: Path) -> tuple[Engine, SimBroker]:
+def _engine(world, day, model, kill: Path, cal: TradingCalendar = CAL, broker: SimBroker | None = None,
+            risk: RiskManager | None = None, carry=None, ledger=None, notifier=None) -> tuple[Engine, SimBroker]:
     daily = world["daily"]
-    broker = SimBroker(COSTS, LIMITS.trading_capital)
+    broker = broker or SimBroker(COSTS, LIMITS.trading_capital)
     prev = daily[pd.to_datetime(daily["day"]) < pd.Timestamp(day)]["close"].iloc[-1]
     broker.set_reference("005930", int(prev))
-    risk = RiskManager(LIMITS, CAL, kill)
-    eng = Engine(day, ["005930"], model, ST, COSTS, risk, CAL, broker, daily, LogNotifier())
+    risk = risk or RiskManager(LIMITS_FC if cal is CAL_FC else LIMITS, cal, kill)
+    eng = Engine(day, ["005930"], model, ST, COSTS, risk, cal, broker, daily, notifier or LogNotifier(), ledger, carry)
     return eng, broker
 
 
@@ -105,21 +123,89 @@ def test_engine_signals_match_batch(world, tmp_path: Path) -> None:
 
 @pytest.fixture(scope="module")
 def full_day_stub(world, tmp_path_factory: pytest.TempPathFactory) -> tuple[Engine, SimBroker]:
+    # 좁은 청산 폭 + 강제 청산: 하루 안에 여러 번 거래가 끝나는 경우
     day = world["days"][28]
-    eng, broker = _engine(world, day, StubModel(), tmp_path_factory.mktemp("k") / "KILL")
+    eng, broker = _engine(world, day, StubModel(), tmp_path_factory.mktemp("k") / "KILL", cal=CAL_FC)
+    eng.strategy = ST_T
     asyncio.run(eng.run(_feed(world, day)))
     return eng, broker
 
 
-def test_engine_trades_respect_limits(full_day_stub) -> None:
+def test_engine_trades_respect_limits_with_force_close(full_day_stub) -> None:
     eng, broker = full_day_stub
     assert 0 < len(eng.trades) <= LIMITS.max_trades_per_day
     for t in eng.trades:
-        assert t["exit_ts"] <= CAL.force_close_at(t["exit_ts"].date()) + dt.timedelta(minutes=1)
-    assert broker.position("005930").qty == 0                         # 장 마감 전 모두 청산
+        assert t["exit_ts"] <= CAL_FC.force_close_at(t["exit_ts"].date()) + dt.timedelta(minutes=1)
+    assert broker.position("005930").qty == 0                         # 강제 청산을 쓰면 장 마감 전 모두 청산
     assert broker.cash_now == LIMITS.trading_capital + sum(t["net_pnl"] for t in eng.trades)
+    assert eng.carry_out() == {}
     entries = [s for s in eng.signals if s["reason"] == "ok"]
     assert len(entries) >= len(eng.trades)
+
+
+@pytest.fixture(scope="module")
+def two_days(world, tmp_path_factory: pytest.TempPathFactory) -> dict[str, object]:
+    # 기본 청산 폭(일 ATR 2배 손절) + 강제 청산 없음: 첫날 진입한 포지션이 다음 날로 넘어간다
+    tmp = tmp_path_factory.mktemp("carry")
+    d1, d2 = world["days"][27], world["days"][28]
+    broker = SimBroker(COSTS, LIMITS.trading_capital)
+    risk = RiskManager(LIMITS, CAL, tmp / "KILL")
+    with Ledger(tmp / "ledger.sqlite") as ledger:
+        e1, _ = _engine(world, d1, StubModel(), tmp / "KILL", broker=broker, risk=risk, ledger=ledger)
+        asyncio.run(e1.run(_feed(world, d1)))
+        carry = e1.carry_out()
+        qty1 = broker.position("005930").qty
+        saved_day, saved = ledger.load_carry()
+        notifier = LogNotifier()
+        e2, _ = _engine(world, d2, StubModel(), tmp / "KILL", broker=broker, risk=risk, carry=carry,
+                        ledger=ledger, notifier=notifier)
+        start_plan = ExitPlan.from_state(dict(e2.state["005930"].plan.to_state())) if e2.state["005930"].plan else None
+        asyncio.run(e2.run(_feed(world, d2)))
+    return {"d1": d1, "d2": d2, "e1": e1, "e2": e2, "carry": carry, "qty1": qty1, "saved_day": saved_day,
+            "saved": saved, "start_plan": start_plan, "broker": broker, "notifier": notifier}
+
+
+def test_position_carries_to_next_day(two_days) -> None:
+    t = two_days
+    assert t["qty1"] > 0 and "005930" in t["carry"]                  # 장 마감에 청산하지 않았다
+    assert not any(tr["exit_reason"] in ("force_close", "time") for tr in t["e1"].trades)
+    end_stop = int(t["carry"]["005930"]["plan"]["stop"])
+    assert t["start_plan"] is not None and t["start_plan"].stop >= end_stop   # 날이 바뀌어도 손절가를 내리지 않는다
+    assert any(lv == "info" and "이월 보유" in msg for lv, msg in t["notifier"].sent)
+    # 둘째 날 청산됐다면 그 거래의 진입은 첫날이다
+    for tr in t["e2"].trades:
+        if tr["entry_ts"] is not None and tr["entry_ts"].date() == t["d1"]:
+            assert tr["exit_ts"].date() == t["d2"]
+    pos = t["broker"].position("005930")
+    assert (pos.qty > 0) == ("005930" in t["e2"].carry_out())
+
+
+def test_carry_restored_from_ledger_matches_memory(two_days) -> None:
+    # 재시작 상황: 첫날 장 마감 때 원장에 저장한 상태로 복구하면 메모리로 넘긴 것과 같아야 한다
+    t = two_days
+    assert t["saved_day"] == t["d1"]
+    restored = t["saved"]["005930"]
+    assert restored["plan"] == t["carry"]["005930"]["plan"]
+    assert restored["entry"] == t["carry"]["005930"]["entry"]
+    assert restored["realized_mark"] == t["carry"]["005930"]["realized_mark"]
+
+
+def test_carry_reconciled_with_broker(world, tmp_path: Path) -> None:
+    day = world["days"][28]
+    plan = ExitPlan.create(61300, 1000.0, ST.exits, COSTS).to_state()
+    carry = {"005930": {"plan": plan, "entry": {"setup": "orb"}, "realized_mark": 0}}
+    eng, _ = _engine(world, day, StubModel(), tmp_path / "KILL", carry=carry)   # 브로커 잔고 없음
+    assert eng.state["005930"].plan is None
+    assert any(lv == "critical" for lv, _ in eng._notes)
+
+
+def test_replay_runs_consecutive_days(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MPP_DATA_ROOT", str(world["root"]))
+    out = run_replay("eng", "m1", day=world["days"][29], n_days=3)
+    assert out["days"] == [d.isoformat() for d in world["days"][27:30]]
+    led = Ledger(out["ledger"])
+    days = [r[0] for r in led.query("SELECT DISTINCT day FROM carry ORDER BY day")]
+    assert days == out["days"]
 
 
 def test_kill_switch_prevents_orders(world, tmp_path: Path) -> None:

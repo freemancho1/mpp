@@ -9,6 +9,12 @@
 - 체결 틱마다: 브로커가 미체결 주문을 체결하고, 보유 중이면 청산 조건(ExitPlan)·긴급 정지를 확인해 시장가 매도
 - CPU 를 쓰는 피처·모델 계산과 원장 기록(SQLite)은 asyncio.to_thread 로 이벤트 루프 밖에서 돌린다
 
+여러 날 보유
+- 엔진은 하루 단위다. 장 마감 때 보유 중인 포지션은 carry_out() 으로 넘기고(원장 carry 표에도 저장),
+  다음 거래일 엔진이 carry 로 받는다. 받을 때 전일까지의 일봉 값으로 ExitPlan.new_day 를 부르고,
+  브로커 잔고와 대조한다 (불일치는 critical 알림. 청산 계획 없는 보유는 평균 원가 기준 계획을 새로 만든다)
+- 강제 청산 시각이 설정돼 있으면(리스크 계층) 그 시각에 청산하고, 없으면 청산 조건이 충족될 때까지 보유한다
+
 백테스트와의 차이 (의도된 것)
 - 진입·청산 체결은 다음 체결 틱 기준이다 (백테스트는 다음 분봉 시가·배리어 가격 기준)
 - 수량은 결정 시점 가격으로 정한다 (백테스트는 다음 분봉 시가로 정한다)
@@ -37,7 +43,7 @@ from mps.execution.risk import RiskManager
 from mps.execution.sim_broker import SimBroker
 from mps.features.bars import build_bars
 from mps.features.dataset import add_setup_onehot, model_columns, n_bars_per_day
-from mps.features.features import compute_features, feature_columns
+from mps.features.features import compute_features, daily_stats_before, feature_columns
 from mps.features.labels import entry_cutoff_bar_idx, force_close_bar_idx
 from mps.models.decision import approval_reason, choose_candidate
 from mps.models.meta import MetaModel
@@ -92,12 +98,14 @@ class Engine:
     """하루 단위 엔진.
 
     입력: day, symbols, model (학습된 MetaModel), strategy, costs, risk, calendar, broker (SimBroker),
-          daily_history (day 이전 일봉), notifier, ledger (None 이면 기록하지 않음)
+          daily_history (day 이전 일봉), notifier, ledger (None 이면 기록하지 않음),
+          carry (전 거래일에서 넘어온 보유 상태: 종목 → {"plan": ExitPlan 상태, "entry": dict, "realized_mark": int})
     """
 
     def __init__(self, day: dt.date, symbols: list[str], model: MetaModel, strategy: Strategy, costs: Costs,
                  risk: RiskManager, calendar: TradingCalendar, broker: SimBroker, daily_history: pd.DataFrame,
-                 notifier: Notifier, ledger: Ledger | None = None) -> None:
+                 notifier: Notifier, ledger: Ledger | None = None,
+                 carry: dict[str, dict[str, object]] | None = None) -> None:
         if not calendar.is_trading_day(day):
             raise ValueError(f"거래일이 아닙니다: {day}")
         self.day, self.symbols, self.model = day, symbols, model
@@ -116,6 +124,43 @@ class Engine:
         self._io: list[tuple[str, tuple[object, ...]]] = []
         self._notes: list[tuple[str, str]] = []
         broker.on_fill(self._on_fill)
+        self._restore_carry(carry or {})
+
+    def _restore_carry(self, carry: dict[str, dict[str, object]]) -> None:
+        """이월 포지션 복구 + 브로커 잔고 대조 + 새 거래일 갱신(전일까지의 일봉 값)."""
+        ex, fp = self.strategy.exits, self.strategy.features
+        for s in self.symbols:
+            st = self.state[s]
+            qty = self.broker.position(s).qty
+            c = carry.get(s)
+            stats = daily_stats_before(self.daily_history, fp, s, pd.Timestamp(self.day))
+            if c is not None and qty <= 0:
+                self._notes.append(("critical", f"{s}: 이월 청산 계획이 있지만 브로커 잔고가 없습니다. 계획을 버립니다"))
+                continue
+            if c is None and qty > 0:
+                atr = stats["daily_atr"]
+                self._notes.append(("critical", f"{s}: 청산 계획 없는 보유 {qty}주. 평균 원가 기준으로 새로 만듭니다"))
+                if not (np.isfinite(atr) and atr > 0):
+                    self._notes.append(("critical", f"{s}: 일 ATR 이 없어 청산 계획을 만들 수 없습니다. 수동 확인 필요"))
+                    continue
+                c = {"plan": ExitPlan.create(int(round(self.broker.position(s).avg_cost)), atr, ex,
+                                             self.costs).to_state(),
+                     "entry": {"setup": "unknown"}, "realized_mark": self.broker.position(s).realized}
+            if c is None:
+                continue
+            st.plan = ExitPlan.from_state(dict(c["plan"]))  # type: ignore[arg-type]
+            st.entry = dict(c["entry"])  # type: ignore[arg-type]
+            st.realized_mark = int(c["realized_mark"])  # type: ignore[call-overload]
+            st.plan.new_day(stats["daily_atr"], stats["prev_close"], stats["daily_ma"], ex, self.costs)
+            self._notes.append(("info", f"{s}: 이월 보유 {qty}주, 손절가 {st.plan.stop:,} ({st.plan.stop_kind})"))
+
+    def carry_out(self) -> dict[str, dict[str, object]]:
+        """장 마감 기준 보유 상태 (다음 거래일 엔진의 carry 입력)."""
+        out: dict[str, dict[str, object]] = {}
+        for s, st in self.state.items():
+            if st.plan is not None and self.broker.position(s).qty > 0:
+                out[s] = {"plan": st.plan.to_state(), "entry": dict(st.entry), "realized_mark": st.realized_mark}
+        return out
 
     # ----- 실행 -----
 
@@ -126,7 +171,20 @@ class Engine:
         await self._close_bars_until(self.open_ns + self.n_bars * _MIN_NS)
         for st in self.state.values():
             if self.broker.position(st.symbol).qty > 0:
-                self._notes.append(("critical", f"{st.symbol}: 장 마감까지 청산되지 않은 포지션이 있습니다"))
+                if self.force_idx is not None:
+                    self._notes.append(("critical", f"{st.symbol}: 장 마감까지 청산되지 않은 포지션이 있습니다"))
+                elif st.plan is not None:
+                    self._notes.append(("info", f"{st.symbol}: 보유 이월 {self.broker.position(st.symbol).qty}주,"
+                                                f" 손절가 {st.plan.stop:,}"))
+        # 당일 주문은 장 마감으로 만료된다: 미체결 주문을 취소하고 체결 콜백을 해제한다
+        close_now = self.calendar.session_close(self.day)
+        for order in self.broker.open_orders():
+            await self.broker.cancel(order.order_id, close_now)
+            self._io.append(("order", (order,)))
+        self.broker.off_fill(self._on_fill)
+        carry = self.carry_out()
+        if self.ledger is not None:
+            await asyncio.to_thread(self.ledger.save_carry, self.day, self.symbols, carry)
         await self._flush()
 
     async def on_event(self, ev: Event) -> None:

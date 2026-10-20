@@ -150,14 +150,21 @@ def test_model_save_load_and_no_overwrite(tmp_path: Path) -> None:
         m.save(tmp_path / "m")
 
 
-def test_run_training_end_to_end(_isolate_data_root: Path) -> None:
+def test_run_training_end_to_end(_isolate_data_root: Path, config_dir: Path) -> None:
+    import yaml
+
     from mps.collect.synthetic import run_generation
     from mps.models.training import run_training
 
-    run_generation("e2e", n_days=45)
-    out = run_training("e2e", version="t1")
+    # 45일 데이터 안에서 라벨이 완료되도록 청산 폭을 좁힌다 (넓으면 이긴 거래가 데이터 끝까지 이어져 빠진다)
+    path = config_dir / "strategy.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["exits"].update(hard_stop_atr=0.5, trail_atr=0.5, trail_min_pct=0.002, tighten_trail_atr=0.3)
+    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    run_generation("e2e", config_dir=config_dir, n_days=45)
+    out = run_training("e2e", config_dir=config_dir, version="t1")
     base = _isolate_data_root.resolve() / "synthetic" / "e2e"
-    assert out["n_events"] > 0
+    assert out["n_events"] > 0 and out["n_censored"] >= 0 and out["median_holding_days"] >= 1
     assert (base / "models" / "t1" / "final" / "model.pkl").is_file()
     assert (base / "features" / "t1" / "events.parquet").is_file()
     assert not (_isolate_data_root.resolve() / "models").exists()   # 실제 데이터 폴더에는 쓰지 않는다

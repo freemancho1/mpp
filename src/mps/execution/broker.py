@@ -56,3 +56,7 @@ class Broker(abc.ABC):
     @abc.abstractmethod
     def on_fill(self, callback: FillCallback) -> None:
         """체결 알림 콜백을 등록한다."""
+
+    @abc.abstractmethod
+    def off_fill(self, callback: FillCallback) -> None:
+        """등록한 체결 알림 콜백을 해제한다 (하루 단위 엔진이 끝날 때)."""

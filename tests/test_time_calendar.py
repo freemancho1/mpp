@@ -69,13 +69,14 @@ def test_trading_days_and_neighbors() -> None:
 
 def test_session_boundaries() -> None:
     d = dt.date(2026, 10, 19)
+    cal_fc = TradingCalendar(cfg.load_market(), "15:15")
     assert not CAL.is_continuous_session(kst(d, dt.time(8, 59, 59)))
     assert CAL.is_continuous_session(kst(d, dt.time(9, 0)))
     assert CAL.is_continuous_session(kst(d, dt.time(15, 19, 59)))
     assert not CAL.is_continuous_session(kst(d, dt.time(15, 20)))
-    assert CAL.is_before_entry_cutoff(kst(d, dt.time(15, 14, 59)))
-    assert not CAL.is_before_entry_cutoff(kst(d, dt.time(15, 15)))
-    assert CAL.force_close_at(d) == kst(d, dt.time(15, 15))
+    assert cal_fc.is_before_entry_cutoff(kst(d, dt.time(15, 14, 59)))
+    assert not cal_fc.is_before_entry_cutoff(kst(d, dt.time(15, 15)))
+    assert cal_fc.force_close_at(d) == kst(d, dt.time(15, 15))
 
 
 def test_no_force_close_moves_entry_cutoff_to_closing_auction() -> None:

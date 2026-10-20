@@ -29,6 +29,7 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--version", default="v1")
     ap.add_argument("--skip-replay", action="store_true", help="엔진 리플레이 생략")
+    ap.add_argument("--replay-days", type=int, default=5, help="엔진 리플레이 거래일 수 (마지막 날까지 연속)")
     args = ap.parse_args()
     log = setup_logging("pipeline")
 
@@ -43,10 +44,10 @@ def main() -> None:
     out: dict[str, object] = {"generation": gen, "training": train,
                               "backtest": {"meta": bt["meta"], "baseline": bt["baseline"], "path": bt["path"]}}
     if not args.skip_replay:
-        log.info("4/4 엔진 리플레이 (마지막 거래일)")
-        rp = run_replay(args.variant, args.version)
-        out["replay"] = {k: rp[k] for k in ("day", "n_signals", "n_approved", "net_pnl", "ledger")} | {
-            "n_trades": len(rp["trades"])}  # type: ignore[arg-type]
+        log.info("4/4 엔진 리플레이 (마지막 %d거래일)", args.replay_days)
+        rp = run_replay(args.variant, args.version, n_days=args.replay_days)
+        out["replay"] = {k: rp[k] for k in ("days", "n_signals", "n_approved", "net_pnl", "open_positions",
+                                            "ledger")} | {"n_trades": len(rp["trades"])}  # type: ignore[arg-type]
     print(json.dumps(out, ensure_ascii=False, indent=1, default=str))
 
 
