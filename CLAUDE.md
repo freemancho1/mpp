@@ -8,7 +8,7 @@
 #### 1. 프로젝트 요약
 
 - MPP(Muse Pulse Project)의 시스템 MPS(Muse Pulse System)를 개발한다
-- 한국 주식 데이트레이딩 자동매매: 매매 타이밍 포착 → 진입 승인 → 주문 → 당일 청산
+- 한국 주식 자동매매: 매매 타이밍 포착 → 진입 승인 → 주문 → 매매 조건 청산 (시간 제한 없음, 여러 날 보유 허용. 2026-10-20 변경)
 - 1단계는 삼성전자(005930) 단일 종목이다. 구조는 처음부터 N개(N<10) 종목을 지원해야 한다
 - 브로커: 한국투자증권 KIS Open API (실시간 시세 WebSocket, 주문·잔고 REST)
 - 설계 판단이 필요하면 먼저 `README.md`와 `docs/`를 읽는다
@@ -35,7 +35,8 @@
   - 빠른 확인: `conda run -n ai_dev pytest -m "not slow"` (엔진 리플레이 테스트 제외)
 - 실행 진입점 (`scripts/`, 결과는 데이터 루트 `synthetic/<variant>/` 아래에만 쓴다)
   - 전체: `conda run -n ai_dev python scripts/run_pipeline.py --variant <이름> [--signal-strength 0]`
-  - 단계별: `gen_synthetic.py --variant <이름>` → `train.py --variant <이름> --version <버전>` → `backtest.py --variant <이름> --version <버전>` → `replay_engine.py --variant <이름> --version <버전> [--day YYYY-MM-DD]`
+  - 단계별: `gen_synthetic.py --variant <이름>` → `train.py --variant <이름> --version <버전>` → `backtest.py --variant <이름> --version <버전>` → `replay_engine.py --variant <이름> --version <버전> [--day YYYY-MM-DD] [--days N]`
+  - 리플레이 `--days N`: `--day` 까지 N거래일을 이어서 돌리고 보유 포지션을 다음 날로 넘긴다
   - 같은 variant 로 다시 생성하면 덮어쓰지 않고 멈춘다. 새 variant 이름을 쓴다
 
 ---
