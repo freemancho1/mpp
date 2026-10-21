@@ -9,9 +9,10 @@
 - VS Code: 노트북을 열고 커널을 `Python (ai_dev)` 로 고른 뒤 위에서부터 셀을 차례로 실행한다
 - Jupyter: `conda run -n ai_dev jupyter lab` 을 저장소 루트에서 실행하고 `notebooks/` 를 연다
 - 첫 셀이 저장소 루트를 찾아 `src/` 를 import 경로에 넣는다. 패키지 설치는 필요 없다
-- 2~9번은 가상 데이터 `synthetic/swing-s7` 와 학습 버전 `intraday-v1` 을 읽는다. 없으면 먼저 만든다
-  - `conda run -n ai_dev python scripts/train.py --variant swing-s7 --version intraday-v1`
-  - `conda run -n ai_dev python scripts/backtest.py --variant swing-s7 --version intraday-v1`
+- 2~9번은 가상 데이터 `synthetic/swing-s7` 를, 6·8·9번은 학습 버전 `intraday-v2` 도 읽는다. 없으면 먼저 만든다
+  - `conda run -n ai_dev python scripts/train.py --variant swing-s7 --version intraday-v2`
+  - `conda run -n ai_dev python scripts/backtest.py --variant swing-s7 --version intraday-v2`
+  - 청산 규칙·라벨 코드를 바꾸면 새 버전 이름으로 다시 학습하고 노트북의 `VERSION` 을 바꾼다
 
 ##### 순서
 
@@ -31,8 +32,9 @@
 - 1~9번은 데이터 루트에 쓰지 않는다. 임시 폴더와 메모리 DB 만 쓰고 끝에 지운다
 - 10번은 데이터 루트 `synthetic/nb10-<시각>/` 아래에 결과를 쓴다. `USE_TEMP_ROOT = True` 로 바꾸면 임시 폴더에만 쓴다
 
-##### 노트북을 만들며 발견한 점 (2026-10-21)
+##### 노트북을 만들며 발견하고 고친 점 (2026-10-21)
 
-- 5번: `scan_bars` 와 분봉 반복 판정이 동점(추적 손절가 = 본전)일 때 청산 사유 이름만 다르다. 손익은 같다
-- 8번: 본전(`breakeven`) 청산이 매도 슬리피지 1틱 때문에 항상 소폭 손실이다
-- 9번: 여러 날 리플레이에서 둘째 날 이후 거래 손익에 이전 날 실현손익이 더해진다 (엔진 `realized_mark`). 리스크 관리자 판정에도 영향
+- 5번: `scan_bars` 와 분봉 반복 판정이 동점(추적 손절가 = 본전)일 때 청산 사유 이름만 달랐다 → 우선순위로 통일
+- 8번: 본전(`breakeven`) 청산이 매도 슬리피지 1틱 때문에 항상 소폭 손실이었다 → 본전에 슬리피지 포함
+- 9번: 여러 날 리플레이에서 둘째 날 이후 거래 손익에 이전 날 실현손익이 더해졌다 → 엔진 손익 기준점 수정
+- 자세한 내용과 재검증 결과: `docs/decisions/2026-10-21-exit-and-engine-fixes.md`
