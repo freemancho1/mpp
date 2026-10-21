@@ -10,6 +10,7 @@
 
 규칙
 - 손절가는 올리기만 한다. 분봉이 끝날 때만 고점을 반영해 손절가를 올린다 (분봉 안 고가·저가 순서를 모르므로)
+- 여러 후보가 같은 손절가면 사유는 stop(초기) > breakeven > trail 순으로 정한다 (판정 경로와 무관하게 같은 사유)
 - 일 ATR 은 전일까지의 일봉 값이다. 새 거래일이 시작될 때 new_day 로 갱신하고 손절가를 다시 계산한다
 - 같은 분봉에서 손절·목표가 모두 닿으면 손절 우선. 시가가 손절가·목표가 밖에서 시작하면 시가에 청산한다
 - 장 마감 강제 청산·긴급 정지는 완료 기준이 아니라 리스크 계층(RiskManager)이 다룬다
@@ -24,6 +25,9 @@ import numpy as np
 
 from mps.common.config import Costs, ExitParams
 from mps.common.ticks import round_down_array, round_to_tick
+
+# 손절 후보가 같은 가격일 때 사유 우선순위 (큰 값이 우선)
+_KIND_RANK: dict[str, int] = {"trail": 0, "breakeven": 1, "stop": 2}
 
 
 @dataclass
@@ -72,8 +76,10 @@ class ExitPlan:
         return out
 
     def _raise_stop(self, ex: ExitParams, costs: Costs) -> None:
+        # 같은 가격이면 정해진 우선순위로 사유를 정한다 (stop > breakeven > trail).
+        # 그래야 분봉마다 올리는 경로와 scan_bars 처럼 한 번에 올리는 경로의 사유가 같다
         for price, kind in self._candidates(self.highest, ex, costs):
-            if price > self.stop:
+            if price > self.stop or (price == self.stop and _KIND_RANK[kind] > _KIND_RANK[self.stop_kind]):
                 self.stop, self.stop_kind = price, kind
 
     # ----- 판정 -----

@@ -139,3 +139,51 @@ def test_scan_bars_matches_bar_by_bar(seed: int) -> None:
     assert got == want
     if want is not None:
         assert (b.stop, b.stop_kind, b.highest) == (a.stop, a.stop_kind, a.highest)
+
+
+def test_tie_between_trail_and_breakeven_has_one_reason() -> None:
+    # 추적 손절가와 본전 손절가가 호가단위 내림 뒤 같은 가격이면, 분봉 반복과 scan_bars 가 같은 사유를 내야 한다
+    # 진입 30,000, 일 ATR 660: 고점 30,450 → 추적 30,450 − 330 = 30,120 → 30,100 = 본전 30,100
+    ex = ExitParams(hard_stop_atr=0.5, trail_atr=0.5, trail_min_pct=0.002, trail_max_pct=0.15,
+                    breakeven_trigger_atr=0.3, tighten_trigger_atr=1.0, tighten_trail_atr=0.3, target_atr=0.0,
+                    trend_exit=False)
+    o = np.array([30000, 30200, 30400, 30300], dtype=np.int64)
+    h = np.array([30250, 30300, 30450, 30300], dtype=np.int64)
+    lo = np.array([30000, 30150, 30350, 30000], dtype=np.int64)
+    c = np.array([30200, 30250, 30400, 30050], dtype=np.int64)
+    a, b = _plan(ex, 30000, 660.0), _plan(ex, 30000, 660.0)
+    want = None
+    for t in range(len(o)):
+        r = a.check_bar(int(o[t]), int(h[t]), int(lo[t]), int(c[t]))
+        if r is not None:
+            want = (t, r[0], r[1])
+            break
+        a.update_after_bar(int(h[t]), ex, COSTS)
+    got = b.scan_bars(o, h, lo, c, ex, COSTS)
+    assert want is not None and want[0] == 3
+    assert got == want
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_scan_bars_matches_bar_by_bar_on_default_exits(seed: int) -> None:
+    # 기본 청산 설정(장중 폭)과 3만 원대 호가단위(50원)에서 사유까지 같아야 한다 (동점이 자주 생기는 조건)
+    from mps.common.config import load_strategy
+
+    ex = load_strategy().exits
+    rng = np.random.default_rng(seed)
+    for _ in range(100):
+        n = 120
+        close = np.round((30_000 + np.cumsum(rng.normal(0, 60, n))) / 50) * 50
+        o = np.concatenate([[30_000], close[:-1]]).astype(np.int64)
+        h = (np.maximum(o, close) + rng.integers(0, 2, n) * 50).astype(np.int64)
+        lo = (np.minimum(o, close) - rng.integers(0, 2, n) * 50).astype(np.int64)
+        c = close.astype(np.int64)
+        a, b = _plan(ex, 30_000, 660.0), _plan(ex, 30_000, 660.0)
+        want = None
+        for t in range(n):
+            r = a.check_bar(int(o[t]), int(h[t]), int(lo[t]), int(c[t]))
+            if r is not None:
+                want = (t, r[0], r[1])
+                break
+            a.update_after_bar(int(h[t]), ex, COSTS)
+        assert b.scan_bars(o, h, lo, c, ex, COSTS) == want
