@@ -39,6 +39,10 @@
   - 단계별: `gen_synthetic.py --variant <이름>` → `train.py --variant <이름> --version <버전>` → `backtest.py --variant <이름> --version <버전>` → `replay_engine.py --variant <이름> --version <버전> [--day YYYY-MM-DD] [--days N]`
   - 리플레이 `--days N`: `--day` 까지 N거래일을 이어서 돌리고 보유 포지션을 다음 날로 넘긴다
   - 같은 variant 로 다시 생성하면 덮어쓰지 않고 멈춘다. 새 variant 이름을 쓴다
+- KIS 분봉 백필 (모의 서버, 결과는 데이터 루트 `raw/minute/`·`raw/listing/`)
+  - `conda run -n ai_dev python scripts/collect_minute.py --kospi [--max-tasks N] [--dry-run]`
+  - 끊기면 같은 명령을 다시 실행하면 빠진 것부터 이어 받는다. 거래일 08:30~15:40 에는 스스로 멈춘다
+  - 같은 APP KEY 로 KIS 를 부르는 다른 프로세스와 동시에 돌리지 않는다 (호출 한도 초당 약 1회를 나눠 쓴다)
 
 ---
 
