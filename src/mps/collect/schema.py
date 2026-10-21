@@ -98,6 +98,34 @@ def validate_orderbook(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+# KIS REST 일봉 (raw/daily). ts 는 그날 장 마감 시각(15:30 KST): 일봉 값은 이 시각 이후에만 알 수 있다
+# - value: 거래대금 (원), adjusted: 수정주가 여부
+DAILY_COLUMNS: dict[str, str] = {
+    "ts": "int64",
+    "symbol": "object",
+    "open": "int64",
+    "high": "int64",
+    "low": "int64",
+    "close": "int64",
+    "volume": "int64",
+    "value": "int64",
+    "adjusted": "bool",
+}
+
+
+def validate_daily(df: pd.DataFrame) -> pd.DataFrame:
+    """한 종목 일봉 DataFrame 을 검증한다. ts 오름차순·중복 없음, 거래량·거래대금 0 이상, 거래 있는 날 저가 ≤ 고가."""
+    out = _check(df, DAILY_COLUMNS, "daily")
+    if out["ts"].duplicated().any():
+        raise SchemaError("daily.ts 에 중복이 있습니다")
+    if (out["volume"] < 0).any() or (out["value"] < 0).any():
+        raise SchemaError("daily: 거래량·거래대금은 음수일 수 없습니다")
+    traded = out["volume"] > 0
+    if (out.loc[traded, "low"] > out.loc[traded, "high"]).any():
+        raise SchemaError("daily: 저가가 고가보다 큽니다")
+    return out
+
+
 def validate_minutes(df: pd.DataFrame) -> pd.DataFrame:
     """KIS 1분봉 DataFrame 을 검증한다. 가격 양수, 저가 ≤ 시가·종가 ≤ 고가, 거래량 0 이상, ts 중복 없음."""
     out = _check(df, MINUTE_COLUMNS, "minutes")

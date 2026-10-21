@@ -53,3 +53,11 @@ master:
   kospi_url: https://new.real.download.dws.co.kr/common/master/kospi_code.mst.zip
   # 분봉 수집 대상 그룹코드 (ST = 주권: 보통주·우선주. EF ETF, EN ETN, RT 리츠 등은 받지 않는다)
   collect_groups: ["ST"]
+
+daily_backfill:
+  # 일봉은 수정주가가 나중에 바뀔 수 있어 받은 날짜별 스냅숏으로 쌓는다: raw/daily/<받은 날짜>/part-NNNNN.parquet
+  # 월별 거래대금 상위 종목군(직전 20거래일 평균)을 1년치 구하려면 1년 + 약 1달이 필요하다
+  lookback_days: 430
+  # 수정주가로 받는다 (KIS FID_ORG_ADJ_PRC "0" = 수정주가)
+  adjusted: true
+  batch_symbols: 50
