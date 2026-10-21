@@ -5,6 +5,7 @@
 
 - 오늘(KST) 스냅숏 raw/daily/<오늘>/ 에 종목마다 lookback 기간 수정주가 일봉을 50종목씩 묶어 저장한다
 - 같은 날 다시 실행하면 빠진 종목만 받는다. 거래일 장중(blackout)에는 실행하지 않는다
+- --snapshot YYYY-MM-DD: 지난 스냅숏을 이어 받는다. 그 뒤로 끝난 거래일이 없을 때만 (예: 다음 날 장 시작 전)
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ def main() -> None:
     ap.add_argument("--symbols", help="쉼표로 구분한 종목코드")
     ap.add_argument("--symbols-file", help="한 줄에 종목코드 하나 (# 뒤는 주석)")
     ap.add_argument("--ignore-blackout", action="store_true", help="장중에도 돌린다")
+    ap.add_argument("--snapshot", type=dt.date.fromisoformat, help="이어 받을 지난 스냅숏 날짜 (기본: 오늘 새 스냅숏)")
     args = ap.parse_args()
 
     paths = load_paths()
@@ -46,10 +48,17 @@ def main() -> None:
         sys.exit("거래일 장중에는 실행하지 않는다 (--ignore-blackout 으로 무시)")
     symbols = _symbols(args, paths["raw_listing"], now.date())
     end = km.last_complete_day(now, minute_settings)
-    start = now.date() - dt.timedelta(days=settings.lookback_days)
-    log.info("일봉 %d종목, %s~%s, 스냅숏 %s", len(symbols), start, end, now.date())
+    snapshot = now.date()
+    if args.snapshot is not None:
+        snapshot = args.snapshot
+        try:
+            end = kd.resume_snapshot_end(paths["raw_daily"], snapshot, end)
+        except ValueError as e:
+            sys.exit(str(e))
+    start = snapshot - dt.timedelta(days=settings.lookback_days)
+    log.info("일봉 %d종목, %s~%s, 스냅숏 %s", len(symbols), start, end, snapshot)
     with KisRestClient(kis, load_credentials()) as client:
-        res = kd.run_daily_backfill(client, symbols, paths["raw_daily"], now.date(), start, end, settings)
+        res = kd.run_daily_backfill(client, symbols, paths["raw_daily"], snapshot, start, end, settings)
     log.info("끝: %s, 저장 %d, 빈 결과 %d, 오류 %d, 호출 %d", res.stopped, res.saved, res.empty, res.errors,
              res.calls)
     for sample in res.error_samples:

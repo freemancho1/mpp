@@ -64,3 +64,19 @@ def test_run_snapshot_batches_and_resumes(tmp_path: Path) -> None:
     res2 = kd.run_daily_backfill(_client(tmp_path, fake2), syms, base, SNAP, dt.date(2026, 9, 1),
                                  dt.date(2026, 10, 20), settings)
     assert res2.saved == 0 and [c["FID_INPUT_ISCD"] for c in fake2.calls] == ["999999"]
+
+
+def test_resume_snapshot_only_when_no_newer_trading_day(tmp_path: Path) -> None:
+    import pytest
+
+    base = tmp_path / "daily"
+    with pytest.raises(ValueError):
+        kd.resume_snapshot_end(base, SNAP, dt.date(2026, 10, 20))  # 빈 스냅숏
+    kd.run_daily_backfill(_client(tmp_path, FakeDaily()), ["005930"], base, SNAP, dt.date(2026, 9, 1),
+                          dt.date(2026, 10, 20), SETTINGS)
+    assert kd.snapshot_last_day(base, SNAP) == dt.date(2026, 10, 20)
+    # 다음 날 장 시작 전: 마지막 완결 거래일이 그대로면 이어 받는다
+    assert kd.resume_snapshot_end(base, SNAP, dt.date(2026, 10, 20)) == dt.date(2026, 10, 20)
+    # 그 뒤 거래일이 끝났으면 기간이 섞이므로 거절한다
+    with pytest.raises(ValueError):
+        kd.resume_snapshot_end(base, SNAP, dt.date(2026, 10, 21))

@@ -116,6 +116,11 @@ def append_date_part(df: pd.DataFrame, base_dir: Path, day: dt.date) -> Path:
     return _append_to_folder(df, date_dir(base_dir, day))
 
 
+def date_parts(base_dir: Path, day: dt.date) -> list[Path]:
+    """그 날짜 폴더의 part 파일 목록 (이름 순)."""
+    return _parts(date_dir(base_dir, day))
+
+
 def date_symbols(base_dir: Path, day: dt.date) -> set[str]:
     """그 날짜 폴더에 저장된 종목 집합 (symbol 컬럼만 읽는다)."""
     out: set[str] = set()

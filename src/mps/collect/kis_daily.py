@@ -3,6 +3,7 @@
 - 기간별 시세(FHKST03010100)로 종목마다 lookback 기간 일봉을 받아 raw/daily/<받은 날짜>/part-NNNNN.parquet 에 묶어 저장한다
 - 수정주가는 분할·병합 뒤 과거 값이 바뀌므로, 받은 날짜별 스냅숏으로 쌓는다 (덮어쓰지 않는다)
 - 같은 날 다시 실행하면 그 스냅숏에 아직 없는 종목만 받는다
+- 날이 바뀌어도 새 거래일이 끝나기 전이면 지난 스냅숏을 이어 받을 수 있다 (resume_snapshot_end)
 """
 
 from __future__ import annotations
@@ -14,13 +15,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
 from mps.collect import storage
 from mps.collect.kis_minute import BackfillResult, DAILY_PAGE_SIZE, DAILY_PATH, DAILY_TR_ID
 from mps.collect.kis_rest import KisApiError, KisRateLimitError, KisRestClient
 from mps.collect.schema import DAILY_COLUMNS, validate_daily
 from mps.common.config import ConfigError, load_market, read_config
-from mps.common.timeutil import kst, to_epoch_ns
+from mps.common.timeutil import from_epoch_ns, kst, to_epoch_ns
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +88,33 @@ def fetch_daily(client: KisRestClient, symbol: str, start: dt.date, end: dt.date
     if not rows:
         return pd.DataFrame(columns=list(DAILY_COLUMNS))
     return validate_daily(pd.DataFrame([rows[d] for d in sorted(rows)]))
+
+
+def snapshot_last_day(base_dir: Path, snapshot_day: dt.date) -> dt.date | None:
+    """스냅숏에 저장된 일봉의 마지막 날짜 (KST). 스냅숏이 비어 있으면 None. ts 컬럼만 읽는다."""
+    last: int | None = None
+    for p in storage.date_parts(base_dir, snapshot_day):
+        ts = pq.read_table(p, columns=["ts"]).column("ts")
+        if len(ts):
+            m = pc.max(ts).as_py()
+            last = m if last is None else max(last, m)
+    return None if last is None else from_epoch_ns(last).date()
+
+
+def resume_snapshot_end(base_dir: Path, snapshot_day: dt.date, end_now: dt.date) -> dt.date:
+    """지난 스냅숏을 이어 받아도 되는지 확인하고, 그 스냅숏의 조회 끝 날짜를 돌려준다.
+
+    입력: end_now 지금 기준 마지막 완결 거래일 후보 (kis_minute.last_complete_day).
+    스냅숏의 마지막 일봉 날짜가 end_now 와 같을 때만 허락한다 (그 뒤로 끝난 거래일이 없어 같은 데이터를 받는다).
+    주말·휴장일이 끼어 날짜가 다르면 보수적으로 거절한다. 거절하면 ValueError.
+    """
+    last = snapshot_last_day(base_dir, snapshot_day)
+    if last is None:
+        raise ValueError(f"스냅숏 {snapshot_day} 이 비어 있어 이어 받을 수 없습니다")
+    if last != end_now:
+        raise ValueError(f"스냅숏 {snapshot_day} 의 마지막 일봉 {last} 이 지금 기준 마지막 거래일 {end_now} 과 달라 "
+                         "이어 받으면 기간이 섞입니다. 새 스냅숏으로 받으세요")
+    return last
 
 
 def run_daily_backfill(client: KisRestClient, symbols: Sequence[str], base_dir: Path, snapshot_day: dt.date,
