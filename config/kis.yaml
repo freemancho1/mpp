@@ -61,3 +61,19 @@ daily_backfill:
   # 수정주가로 받는다 (KIS FID_ORG_ADJ_PRC "0" = 수정주가)
   adjusted: true
   batch_symbols: 50
+
+orders:
+  # 주문·계좌 조회 TR ID (모드별). KIS 가 TR ID 를 바꾼 이력이 있어 코드에 두지 않는다
+  # 모의(paper) 값은 2026-10-22 장중 접수·취소 시험(scripts/paper_order_test.py)으로 확인한다
+  # 실전(live)은 일부러 비워 둔다. 브로커는 paper 가 아니면 만들어지지 않는다
+  tr_ids:
+    paper:
+      buy: VTTC0012U          # 현금 매수
+      sell: VTTC0011U         # 현금 매도
+      cancel: VTTC0013U       # 정정취소
+      daily_ccld: VTTC0081R   # 일별 주문체결 조회 (3개월 이내)
+      balance: VTTC8434R      # 잔고 조회 (2026-10-21 확인)
+      psbl_order: VTTC8908R   # 매수 가능 조회
+    live: {}
+  # 미체결 주문 체결 확인 조회 주기 (초). WebSocket 체결통보를 붙이기 전까지 쓰는 방식
+  poll_interval_seconds: 2.0
