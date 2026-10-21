@@ -3,7 +3,7 @@
 # - 하위 폴더 이름은 README.md 7.5절 구성을 따른다
 # - 데이터 루트는 저장소 밖에 둔다. raw/는 추가만 하고 수정·삭제하지 않는다
 
-data_root: ~/datas/mpp
+data_root: ~/projects/datas/mpp
 
 # 데이터셋별 기준 폴더 (데이터 루트 기준 상대 경로)
 # - real: 실제 수집 데이터. 데이터 루트 바로 아래

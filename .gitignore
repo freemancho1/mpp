@@ -6,7 +6,7 @@
 *.pem
 secrets/
 
-# 데이터 (데이터 루트는 ~/datas/mpp 이며 저장소에 포함하지 않음)
+# 데이터 (데이터 루트는 ~/projects/datas/mpp 이며 저장소에 포함하지 않음)
 data/
 datas/
 

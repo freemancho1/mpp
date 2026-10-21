@@ -12,7 +12,7 @@ from mps.common.config import DATA_ROOT_ENV, DEFAULT_CONFIG_DIR
 
 @pytest.fixture(autouse=True)
 def _isolate_data_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """모든 테스트에서 데이터 루트를 임시 폴더로 돌려 실제 ~/datas/mpp 를 건드리지 않게 한다."""
+    """모든 테스트에서 데이터 루트를 임시 폴더로 돌려 실제 ~/projects/datas/mpp 를 건드리지 않게 한다."""
     root = tmp_path / "data_root"
     monkeypatch.setenv(DATA_ROOT_ENV, str(root))
     return root
