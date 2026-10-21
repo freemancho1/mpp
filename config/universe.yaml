@@ -14,3 +14,12 @@ exclude_preferred: false
 # 종목군과 별도로 분봉을 함께 받을 코드 (union.txt 맨 앞에 넣는다)
 # - 069500 KODEX 200: 시장 맥락용. KIS 지수 분봉은 과거분을 주지 않아(2026-10-21 확인) KOSPI200 ETF 분봉으로 대신한다
 extra_minute_symbols: ["069500"]
+
+# 진입 모델 학습 표본 (mps.features.universe_dataset)
+dataset:
+  # 표본 간격 (분): 진입 시간대 분봉 끝 중 (bar_idx+1) 이 이 값의 배수인 시점. 매분 창은 거의 겹쳐 학습은 간격을 둔다
+  sample_every_minutes: 5
+  # 수정주가 일봉 ÷ 분봉 일 종가 비율이 전 거래일보다 이 비율 넘게 바뀌면 가격 기준 변경일(분할 등)로 본다
+  basis_break_tolerance: 0.005
+  # 시장 맥락 종목 (KODEX 200)
+  index_symbol: "069500"
