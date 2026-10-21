@@ -2,7 +2,8 @@
 
 레이아웃: <base_dir>/<symbol>/<YYYY-MM-DD>/part-<NNNNN>.parquet
 - 쓰기는 항상 새 part 파일을 만드는 방식이다. 기존 파일은 열어서 고치거나 덮어쓰지 않는다
-- 파일 생성은 배타적 생성(open "xb")이라 같은 이름이 있으면 실패한다
+- 파일은 임시 파일에 다 쓴 뒤 하드 링크로 최종 이름을 붙인다. 같은 이름이 있으면 실패하고(덮어쓰지 않음),
+  쓰는 도중 끊겨도 반쯤 쓴 part 파일이 남지 않는다
 - 이 모듈에는 삭제 기능을 두지 않는다
 """
 
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -18,6 +20,7 @@ import pyarrow.parquet as pq
 
 _PART_PREFIX = "part-"
 _PART_SUFFIX = ".parquet"
+_TMP_PREFIX = ".tmp-"  # 쓰는 중인 임시 파일. part 목록에 잡히지 않는다
 
 
 class AppendOnlyError(RuntimeError):
@@ -52,11 +55,17 @@ def append_part(df: pd.DataFrame, base_dir: Path, symbol: str, day: dt.date) -> 
 
     buf = io.BytesIO()
     pq.write_table(pa.Table.from_pandas(df, preserve_index=False), buf)
+    tmp = folder / f"{_TMP_PREFIX}{path.name}.{os.getpid()}"
+    with tmp.open("wb") as f:
+        f.write(buf.getvalue())
+        f.flush()
+        os.fsync(f.fileno())
     try:
-        with path.open("xb") as f:
-            f.write(buf.getvalue())
+        os.link(tmp, path)
     except FileExistsError as e:
         raise AppendOnlyError(f"이미 있는 파일입니다 (덮어쓰지 않음): {path}") from e
+    finally:
+        tmp.unlink()
     return path
 
 

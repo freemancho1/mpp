@@ -33,6 +33,20 @@ def _book_columns(levels: int) -> dict[str, str]:
 
 ORDERBOOK_COLUMNS: dict[str, str] = _book_columns(BOOK_LEVELS)
 
+# KIS REST 1분봉 (raw/minute). ts 는 봉 시작 시각 (KIS stck_cntg_hour)
+# - 15:19 봉 다음은 15:30 봉(종가 단일가 체결)이다. 15:20~15:29 봉은 없다
+# - acml_value: 그 봉까지의 당일 누적 거래대금 (원, KIS acml_tr_pbmn)
+MINUTE_COLUMNS: dict[str, str] = {
+    "ts": "int64",
+    "symbol": "object",
+    "open": "int64",
+    "high": "int64",
+    "low": "int64",
+    "close": "int64",
+    "volume": "int64",
+    "acml_value": "int64",
+}
+
 
 class SchemaError(ValueError):
     """레코드가 스키마에 맞지 않을 때 발생한다."""
@@ -81,4 +95,19 @@ def validate_orderbook(df: pd.DataFrame) -> pd.DataFrame:
     qty_cols = [c for c in ORDERBOOK_COLUMNS if "_qty_" in c]
     if (out[qty_cols] < 0).to_numpy().any():
         raise SchemaError("orderbook: 잔량은 음수일 수 없습니다")
+    return out
+
+
+def validate_minutes(df: pd.DataFrame) -> pd.DataFrame:
+    """KIS 1분봉 DataFrame 을 검증한다. 가격 양수, 저가 ≤ 시가·종가 ≤ 고가, 거래량 0 이상, ts 중복 없음."""
+    out = _check(df, MINUTE_COLUMNS, "minutes")
+    px = out[["open", "high", "low", "close"]]
+    if (px <= 0).to_numpy().any():
+        raise SchemaError("minutes: 가격은 양수여야 합니다")
+    if (out["low"] > out[["open", "close"]].min(axis=1)).any() or (out["high"] < out[["open", "close"]].max(axis=1)).any():
+        raise SchemaError("minutes: 저가 ≤ 시가·종가 ≤ 고가 이어야 합니다")
+    if (out["volume"] < 0).any() or (out["acml_value"] < 0).any():
+        raise SchemaError("minutes: 거래량·누적 거래대금은 음수일 수 없습니다")
+    if out["ts"].duplicated().any():
+        raise SchemaError("minutes.ts 에 중복이 있습니다")
     return out

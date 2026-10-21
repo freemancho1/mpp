@@ -17,8 +17,11 @@ subdirs:
   raw_ticks: raw/ticks
   raw_orderbook: raw/orderbook
   raw_daily: raw/daily
+  raw_minute: raw/minute
+  raw_listing: raw/listing
   raw_text: raw/text
   bars: bars
+  universe: universe
   features: features
   models: models
   backtests: backtests
