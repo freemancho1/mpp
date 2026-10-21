@@ -136,6 +136,9 @@ class Engine:
         for s in self.symbols:
             st = self.state[s]
             qty = self.broker.position(s).qty
+            # 거래 손익 = 브로커 누적 실현손익 − 기준점. 브로커는 여러 날 이어 쓰므로 기준점을 지금 누적값으로 맞춘다
+            # (이월 포지션이 있으면 아래에서 carry 의 기준점으로 바꾼다)
+            st.realized_mark = self.broker.position(s).realized
             c = carry.get(s)
             stats = daily_stats_before(self.daily_history, fp, s, pd.Timestamp(self.day))
             if c is not None and qty <= 0:

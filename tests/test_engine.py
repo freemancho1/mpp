@@ -227,6 +227,23 @@ def test_unclosed_position_is_liquidated_next_morning_with_force_close(world, tm
     assert any(lv == "critical" and "첫 체결에 청산" in msg for lv, msg in notifier.sent)
 
 
+def test_trade_pnl_does_not_include_previous_days(world, tmp_path: Path) -> None:
+    # 같은 브로커·리스크 관리자로 여러 날을 돌릴 때, 거래 손익에 이전 날 실현손익이 섞이면 안 된다
+    # (브로커 Position.realized 는 누적, 엔진은 날마다 새로 만든다)
+    broker = SimBroker(COSTS, LIMITS.trading_capital)
+    risk = RiskManager(LIMITS, CAL, tmp_path / "KILL")
+    per_day = []
+    for day in world["days"][26:29]:
+        eng, _ = _engine(world, day, StubModel(), tmp_path / "KILL", broker=broker, risk=risk)
+        asyncio.run(eng.run(_feed(world, day)))
+        assert broker.position("005930").qty == 0                      # 강제 청산으로 매일 정리
+        day_pnl = sum(int(t["net_pnl"]) for t in eng.trades)
+        assert risk.state is not None and risk.state.realized_pnl == day_pnl
+        per_day.append((len(eng.trades), day_pnl))
+    assert sum(n for n, _ in per_day[1:]) > 0                          # 둘째 날 이후에도 거래가 있어야 의미가 있다
+    assert sum(p for _, p in per_day) == broker.cash_now - LIMITS.trading_capital
+
+
 def test_replay_runs_consecutive_days(world, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MPP_DATA_ROOT", str(world["root"]))
     out = run_replay("eng", "m1", day=world["days"][29], n_days=3)
