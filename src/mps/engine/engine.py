@@ -341,8 +341,8 @@ class Engine:
         if pos.qty == 0:
             net = pos.realized - st.realized_mark
             st.realized_mark = pos.realized
-            self.risk.record_exit(exe.ts, net)
             e = st.entry
+            self.risk.record_exit(exe.ts, net, int(e.get("entry_price") or exe.price) * order.filled_qty)
             trade = {"symbol": order.symbol, "setup": e.get("setup", ""), "decision_ts": e.get("decision_ts"),
                      "entry_ts": e.get("entry_ts"), "exit_ts": exe.ts, "qty": order.filled_qty,
                      "entry_price": e.get("entry_price"), "exit_price": order.avg_price, "net_pnl": net,

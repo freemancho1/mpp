@@ -9,7 +9,7 @@
 - 청산가에도 매도 슬리피지를 반영한다
 - 순수익률(net_ret)은 비율 기준으로 계산한다 (원 미만 절사는 백테스트에서 반영):
   net_ret = (청산가×(1−수수료−거래세) − 진입가×(1+수수료)) / 진입가
-- label = 1 if net_ret > 0 else 0. t_end(청산 분봉 끝 시각)는 purge/embargo 에 쓴다 (여러 날일 수 있다)
+- label = 1 if net_ret > min_win_return else 0 (strategy.yaml entry.min_win_return, 본전 청산은 승리가 아니다). t_end(청산 분봉 끝 시각)는 purge/embargo 에 쓴다 (여러 날일 수 있다)
 
 라벨은 정의상 미래 분봉을 쓴다. 학습 입력 피처에는 들어가지 않는다.
 """
@@ -59,11 +59,12 @@ def label_events(
     ex: ExitParams,
     costs: Costs,
     calendar: TradingCalendar,
+    min_win_return: float = 0.0,
 ) -> pd.DataFrame:
     """이벤트별 완료 기준 라벨을 붙인다.
 
     입력: features (compute_features 출력, 종목·날짜·bar_idx 순, 행 순서 그대로), events (detect_setups 출력),
-          ex (청산 규칙), costs, calendar
+          ex (청산 규칙), costs, calendar, min_win_return (승리 기준 비용 후 수익률, strategy.entry.min_win_return)
     출력: events + LABEL_COLUMNS. 진입할 수 없는 이벤트와 데이터 끝까지 완료되지 않은 이벤트는 뺀다
           attrs["n_censored"] = 완료되지 않아 뺀 이벤트 수
     """
@@ -125,7 +126,7 @@ def label_events(
         r = net_return(entry, exit_fill, costs)
         out.append({**ev._asdict(), "entry_row": e, "entry_price": entry, "stop0": stop0,
                     "exit_row": j_exit, "exit_price": exit_fill, "exit_reason": reason, "net_ret": r,
-                    "label": int(r > 0), "t_end": int(end_ts[j_exit]),
+                    "label": int(r > min_win_return), "t_end": int(end_ts[j_exit]),
                     "holding_minutes": int(j_exit - e + 1), "holding_days": int(seg - seg_of[e] + 1)})
     cols = list(events.columns) + LABEL_COLUMNS
     df = pd.DataFrame(out, columns=cols)

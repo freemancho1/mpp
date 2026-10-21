@@ -78,7 +78,7 @@ def run_backtest(
     """
     f = features.reset_index(drop=True)
     ex = strategy.exits
-    risk = RiskManager(limits, calendar, kill_switch_path)
+    risk = RiskManager(limits, calendar, kill_switch_path, min_win_return=strategy.entry.min_win_return)
     cutoff = entry_cutoff_bar_idx(calendar)
     force_idx = force_close_bar_idx(calendar)
     table = costs.tick_size_table
@@ -107,7 +107,7 @@ def run_backtest(
         exit_fill = max(slipped_price(exit_px, "sell", costs), lower)
         rt = round_trip(int(pos["entry_price"]), exit_fill, int(pos["qty"]), costs)
         now = from_epoch_ns(int(ts_col[j]))
-        risk.record_exit(now, rt.net_pnl)
+        risk.record_exit(now, rt.net_pnl, int(pos["entry_price"]) * int(pos["qty"]))
         pnl_total += rt.net_pnl
         trades.append({**pos, "exit_ts": int(ts_col[j]), "exit_day": pd.Timestamp(day_col[j]), "exit_price": exit_fill,
                        "exit_reason": reason, "gross_pnl": rt.gross_pnl, "cost": rt.total_cost,

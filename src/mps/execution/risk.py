@@ -52,8 +52,9 @@ class RiskManager:
     """
 
     def __init__(self, limits: RiskLimits, calendar: TradingCalendar, kill_switch_path: Path,
-                 capital: int | None = None) -> None:
+                 capital: int | None = None, min_win_return: float = 0.0) -> None:
         self.limits = limits
+        self.min_win_return = float(min_win_return)
         self.calendar = calendar
         self.kill_switch_path = kill_switch_path
         self.capital = int(capital if capital is not None else limits.trading_capital)
@@ -119,12 +120,22 @@ class RiskManager:
         """진입 체결(일부라도)을 기록한다. 진입 횟수에 1을 더한다."""
         self._day(now).trades += 1
 
-    def record_exit(self, now: dt.datetime, net_pnl: int) -> None:
-        """포지션 청산을 기록한다. net_pnl 은 비용 차감 후 손익(원). 손실이면 연속 손실 +1, 아니면 0."""
+    def record_exit(self, now: dt.datetime, net_pnl: int, cost_basis: int) -> None:
+        """포지션 청산을 기록한다.
+
+        입력: net_pnl 비용 차감 후 손익(원), cost_basis 진입 체결금액(원, 진입가 × 수량)
+        연속 손실: 손실이면 +1, 수익률(net_pnl / cost_basis)이 min_win_return 을 넘는 승리면 0,
+        그 사이(0 이상 min_win_return 이하, 본전 청산 등)는 중립이라 그대로 둔다
+        """
+        if cost_basis <= 0:
+            raise ValueError("cost_basis 는 양수여야 합니다")
         st = self._day(now)
         st.realized_pnl += int(net_pnl)
         st.history.append(int(net_pnl))
-        st.consecutive_losses = st.consecutive_losses + 1 if net_pnl < 0 else 0
+        if net_pnl < 0:
+            st.consecutive_losses += 1
+        elif net_pnl / cost_basis > self.min_win_return:
+            st.consecutive_losses = 0
         if -st.realized_pnl >= self.daily_loss_limit():
             st.halted_reason = st.halted_reason or "daily_loss_limit"
         elif st.consecutive_losses >= self.limits.max_consecutive_losses:

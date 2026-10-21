@@ -73,7 +73,8 @@ def run_replay(
     hist = daily.assign(day=pd.to_datetime(daily["day"]))
 
     broker = SimBroker(costs, limits.trading_capital)
-    risk = RiskManager(limits, calendar, real_root / limits.kill_switch_file)
+    risk = RiskManager(limits, calendar, real_root / limits.kill_switch_file,
+                       min_win_return=strategy.entry.min_win_return)
     notifier = LogNotifier()
     ledger_path = paths["ledger"] / f"replay-{run_days[0].isoformat()}-{run_days[-1].isoformat()}-{new_version()}.sqlite"
     signals: list[dict[str, object]] = []

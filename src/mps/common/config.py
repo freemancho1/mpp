@@ -388,6 +388,7 @@ class EntryParams:
 
     min_expected_return: float
     min_win_prob: float
+    min_win_return: float  # 승리 기준 비용 후 수익률. 라벨 승패와 연속 손실 규칙(이하 이익은 중립)에 쓴다
 
 
 @dataclass(frozen=True)
@@ -442,6 +443,7 @@ def load_strategy(config_dir: Path | None = None) -> Strategy:
             entry=EntryParams(
                 min_expected_return=float(en["min_expected_return"]),
                 min_win_prob=float(en["min_win_prob"]),
+                min_win_return=float(en["min_win_return"]),
             ),
         )
     except KeyError as e:
@@ -452,6 +454,8 @@ def load_strategy(config_dir: Path | None = None) -> Strategy:
                fp.daily_atr_window, fp.daily_ma_window, *fp.return_windows, *fp.flow_windows]
     if any(w <= 0 for w in windows):
         raise ConfigError("피처 창 길이는 양수여야 합니다")
+    if strategy.entry.min_win_return < 0:
+        raise ConfigError("min_win_return 은 0 이상이어야 합니다")
     if not strategy.setups.entry_start < strategy.setups.entry_end:
         raise ConfigError("entry_start 는 entry_end 보다 앞서야 합니다")
     ep = strategy.exits

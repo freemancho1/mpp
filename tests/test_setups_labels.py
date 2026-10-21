@@ -81,6 +81,15 @@ def test_trailing_stop_takes_profit() -> None:
     assert lab.label == 1
 
 
+def test_win_label_needs_min_return() -> None:
+    f = _frame([61200, 61200, 62000, 62400, 62300], [61200, 61500, 62400, 62500, 62300],
+               [61200, 61200, 61900, 62300, 62100], [61200, 61400, 62300, 62400, 62200])
+    r = float(_label(f).iloc[0].net_ret)
+    assert r > 0
+    assert label_events(f, _event(), EX, COSTS, CAL_NO, min_win_return=r - 1e-9).iloc[0].label == 1
+    assert label_events(f, _event(), EX, COSTS, CAL_NO, min_win_return=r).iloc[0].label == 0  # 같으면 승리 아님
+
+
 def test_both_hit_same_bar_is_stop() -> None:
     f = _frame([61200, 61200, 61200], [61200, 61300, 62000], [61200, 61200, 61000], [61200, 61200, 61400])
     assert _label(f, dataclasses.replace(EX, target_atr=4.0)).iloc[0].exit_reason == "stop"

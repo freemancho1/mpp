@@ -50,7 +50,7 @@ def build_event_dataset(features: pd.DataFrame, strategy: Strategy, costs: Costs
     피처는 이벤트 분봉(row) 행에서만 가져온다 (라벨 구간 데이터는 피처에 들어가지 않는다)
     """
     events = detect_setups(features, strategy.setups)
-    labels = label_events(features, events, strategy.exits, costs, calendar)
+    labels = label_events(features, events, strategy.exits, costs, calendar, strategy.entry.min_win_return)
     feats = features.iloc[labels["row"].to_numpy()][feature_columns(strategy.features)].reset_index(drop=True)
     ds = pd.concat([labels.reset_index(drop=True), feats], axis=1)
     ds = add_setup_onehot(ds)

@@ -177,7 +177,7 @@ def test_max_trades_per_day(risk: RiskManager) -> None:
     for i in range(LIMITS.max_trades_per_day):
         assert risk.check_entry(T(10, i), "005930", set()).allowed
         risk.record_entry(T(10, i))
-        risk.record_exit(T(10, i, 30), +1000)
+        risk.record_exit(T(10, i, 30), +1000, 1_000_000)
     assert risk.check_entry(T(11, 0), "005930", set()).reason == "max_trades_per_day"
 
 
@@ -185,13 +185,35 @@ def test_consecutive_losses_halt(risk: RiskManager) -> None:
     lim = dataclasses.replace(LIMITS, max_trades_per_day=10)
     r = RiskManager(lim, CAL, risk.kill_switch_path, capital=10_000_000)
     for i in range(lim.max_consecutive_losses - 1):
-        r.record_entry(T(10, i)); r.record_exit(T(10, i, 30), -100)
-    r.record_entry(T(10, 5)); r.record_exit(T(10, 5, 30), +50)        # 이익이면 연속 손실 초기화
+        r.record_entry(T(10, i)); r.record_exit(T(10, i, 30), -100, 100_000)
+    r.record_entry(T(10, 5)); r.record_exit(T(10, 5, 30), +500, 100_000)  # 승리(0.5%)면 연속 손실 초기화
     assert r.check_entry(T(10, 6), "005930", set()).allowed
     for i in range(lim.max_consecutive_losses):
-        r.record_entry(T(10, 10 + i)); r.record_exit(T(10, 10 + i, 30), -100)
+        r.record_entry(T(10, 10 + i)); r.record_exit(T(10, 10 + i, 30), -100, 100_000)
     d = r.check_entry(T(11, 0), "005930", set())
     assert not d.allowed and "consecutive_losses" in d.reason
+
+
+def test_small_win_is_neutral_for_consecutive_losses(risk: RiskManager) -> None:
+    lim = dataclasses.replace(LIMITS, max_trades_per_day=10, max_consecutive_losses=2)
+    r = RiskManager(lim, CAL, risk.kill_switch_path, capital=10_000_000, min_win_return=0.001)
+    r.record_entry(T(10, 0)); r.record_exit(T(10, 0, 30), -100, 100_000)
+    r.record_entry(T(10, 1)); r.record_exit(T(10, 1, 30), +100, 100_000)   # 0.1% = 기준 이하 → 중립 (초기화 안 함)
+    r.record_entry(T(10, 2)); r.record_exit(T(10, 2, 30), 0, 100_000)      # 본전 → 중립
+    assert r.state is not None and r.state.consecutive_losses == 1
+    r.record_entry(T(10, 3)); r.record_exit(T(10, 3, 30), -100, 100_000)
+    d = r.check_entry(T(11, 0), "005930", set())
+    assert not d.allowed and "consecutive_losses" in d.reason
+
+
+def test_win_above_threshold_resets_streak(risk: RiskManager) -> None:
+    r = RiskManager(dataclasses.replace(LIMITS, max_trades_per_day=10), CAL, risk.kill_switch_path,
+                    capital=10_000_000, min_win_return=0.001)
+    r.record_entry(T(10, 0)); r.record_exit(T(10, 0, 30), -100, 100_000)
+    r.record_entry(T(10, 1)); r.record_exit(T(10, 1, 30), +101, 100_000)   # 0.101% > 0.1%
+    assert r.state is not None and r.state.consecutive_losses == 0
+    with pytest.raises(ValueError):
+        r.record_exit(T(10, 2), -1, 0)
 
 
 def test_daily_loss_limit_realized_and_unrealized(risk: RiskManager) -> None:
@@ -204,12 +226,12 @@ def test_daily_loss_limit_realized_and_unrealized(risk: RiskManager) -> None:
 
 def test_daily_loss_from_realized_exit(risk: RiskManager) -> None:
     risk.record_entry(T(10, 0))
-    risk.record_exit(T(10, 5), -risk.daily_loss_limit())
+    risk.record_exit(T(10, 5), -risk.daily_loss_limit(), 1_000_000)
     assert not risk.check_entry(T(10, 6), "005930", set()).allowed
 
 
 def test_new_day_resets_counters_but_not_kill_switch(risk: RiskManager) -> None:
-    risk.record_entry(T(10, 0)); risk.record_exit(T(10, 1), -risk.daily_loss_limit())
+    risk.record_entry(T(10, 0)); risk.record_exit(T(10, 1), -risk.daily_loss_limit(), 1_000_000)
     nxt = kst(dt.date(2026, 10, 20), dt.time(10, 0))
     assert risk.check_entry(nxt, "005930", set()).allowed
     risk.kill_switch_path.write_text("")
