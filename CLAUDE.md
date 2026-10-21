@@ -41,6 +41,8 @@
   - 같은 variant 로 다시 생성하면 덮어쓰지 않고 멈춘다. 새 variant 이름을 쓴다
 - KIS 수집 (모의 서버, 결과는 데이터 루트 `raw/daily/`·`raw/minute/`·`raw/listing/`·`universe/`)
   - 한 번에: `bash scripts/collect_chain.sh 2025-10-01` (일봉 → 월별 거래대금 상위 200 합집합 → 분봉 백필)
+  - 진행 상황: `conda run -n ai_dev python scripts/collect_status.py` (로컬 파일만 읽는다)
+  - 매일 장 마감 후 같은 연결 실행을 다시 돌리면 그날 분봉까지 이어 받는다
   - 단계별: `collect_daily.py --kospi` → `build_universe.py --start 2025-10-01` → `collect_minute.py --symbols-file <universe/날짜/union.txt> [--max-tasks N] [--dry-run]`
   - 끊기면 같은 명령을 다시 실행하면 빠진 것부터 이어 받는다. 거래일 08:30~15:40 에는 스스로 멈춘다
   - 같은 APP KEY 로 KIS 를 부르는 다른 프로세스와 동시에 돌리지 않는다 (호출 한도 초당 약 1회를 나눠 쓴다)
