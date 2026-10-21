@@ -3,7 +3,8 @@
 백테스트(분봉)·라벨(분봉)·실시간 엔진(틱)이 같은 규칙을 쓴다. 완료 기준은 아래 매매 조건뿐이다.
 - ① 초기 손절: 진입가 − hard_stop_atr × 일 ATR. 진입할 때 정한다
 - ② 추적 손절: 진입 후 최고가 − 추적 폭. 추적 폭 = clamp(trail_atr × 일 ATR, trail_min_pct × 고점, trail_max_pct × 고점)
-- ③ 조임: 고점 − 진입가 ≥ breakeven_trigger_atr × 일 ATR 이면 손절가를 본전(비용 포함)으로,
+- ③ 조임: 고점 − 진입가 ≥ breakeven_trigger_atr × 일 ATR 이면 손절가를 본전으로,
+        본전 = 매도 슬리피지·수수료·거래세를 다 빼고도 손실이 없는 최저 손절가. 고점보다 낮을 때만 적용한다
         ≥ tighten_trigger_atr × 일 ATR 이면 추적 배수를 tighten_trail_atr 로 바꾼다 (0 이면 사용 안 함)
 - ④ 목표가 (target_atr > 0 일 때만): 진입가 + target_atr × 일 ATR
 - ⑤ 추세 이탈 (trend_exit 일 때만): 전일 종가 < 전일까지의 이동평균이면 그날 첫 분봉 시가에 청산
@@ -24,7 +25,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 
 from mps.common.config import Costs, ExitParams
-from mps.common.ticks import round_down_array, round_to_tick
+from mps.common.ticks import round_down_array, round_to_tick, shift_ticks
 
 # 손절 후보가 같은 가격일 때 사유 우선순위 (큰 값이 우선)
 _KIND_RANK: dict[str, int] = {"trail": 0, "breakeven": 1, "stop": 2}
@@ -53,7 +54,9 @@ class ExitPlan:
         table = costs.tick_size_table
         c, tax = costs.commission_rate, costs.sell_tax_rate
         hard = round_to_tick(max(entry_price - ex.hard_stop_atr * daily_atr, 1.0), table, "down")
-        be = round_to_tick(entry_price * (1 + c) / (1 - c - tax), table, "up")
+        # 본전: 이 손절가에서 매도 슬리피지(slippage_ticks 틱 아래 체결)를 빼도 순손익이 0 이상인 가격
+        be_fill = round_to_tick(entry_price * (1 + c) / (1 - c - tax), table, "up")
+        be = shift_ticks(be_fill, costs.slippage_ticks, table)
         target = round_to_tick(entry_price + ex.target_atr * daily_atr, table, "up") if ex.target_atr > 0 else None
         plan = cls(entry_price, daily_atr, hard, be, target, stop=hard, highest=entry_price)
         plan._raise_stop(ex, costs)
@@ -72,7 +75,8 @@ class ExitPlan:
         out = [(self.hard_stop, "stop"), (round_to_tick(max(highest - dist, 1.0), table, "down"), "trail")]
         if ex.breakeven_trigger_atr > 0 and gain >= ex.breakeven_trigger_atr * self.atr:
             be = self.breakeven if self.target is None else min(self.breakeven, self.target)
-            out.append((be, "breakeven"))
+            if be < highest:  # 고점 이상 손절가는 즉시 청산이 되므로 적용하지 않는다
+                out.append((be, "breakeven"))
         return out
 
     def _raise_stop(self, ex: ExitParams, costs: Costs) -> None:
@@ -164,7 +168,8 @@ class ExitPlan:
         best = np.maximum(float(self.hard_stop), trail)
         if ex.breakeven_trigger_atr > 0:
             be = self.breakeven if self.target is None else min(self.breakeven, self.target)
-            best = np.where(gain >= ex.breakeven_trigger_atr * self.atr, np.maximum(best, float(be)), best)
+            on = (gain >= ex.breakeven_trigger_atr * self.atr) & (be < highest)
+            best = np.where(on, np.maximum(best, float(be)), best)
         return best
 
     # ----- 저장·복구 (여러 날 보유, 재시작) -----

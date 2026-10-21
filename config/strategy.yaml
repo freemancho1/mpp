@@ -41,7 +41,8 @@ exits:
   trail_atr: 0.5               # ② 추적 폭 = 0.5 × 일 ATR (진입 후 최고가 기준)
   trail_min_pct: 0.002         #    추적 폭 하한 (고점 대비). 고정 % 로 쓰려면 trail_atr: 0 과 min=max
   trail_max_pct: 0.15          #    추적 폭 상한 (고점 대비)
-  breakeven_trigger_atr: 0.3   # ③ 고점이 진입가 + 0.3 × 일 ATR 이상이면 손절가를 본전(비용 포함)으로
+  breakeven_trigger_atr: 0.3   # ③ 고점이 진입가 + 0.3 × 일 ATR 이상이면 손절가를 본전으로
+                               #   (본전 = 매도 슬리피지·수수료·거래세를 빼도 손실 없는 가격, 고점보다 낮을 때만)
   tighten_trigger_atr: 1.0     #    고점이 진입가 + 1 × 일 ATR 이상이면 추적 배수를 아래 값으로 좁힌다
   tighten_trail_atr: 0.3       #    (trail_atr 이하)
   target_atr: 0                # ④ 목표가 배수 (0 이면 목표가 없음, 추적 손절이 이익 실현을 맡는다)

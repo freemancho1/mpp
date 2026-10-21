@@ -55,14 +55,30 @@ def test_trail_width_is_clamped_by_pct() -> None:
 
 
 def test_breakeven_and_tighten() -> None:
-    ex = dataclasses.replace(EX, breakeven_trigger_atr=1.5, tighten_trigger_atr=4.0, tighten_trail_atr=1.0)
+    ex = dataclasses.replace(EX, breakeven_trigger_atr=1.5, tighten_trigger_atr=6.0, tighten_trail_atr=1.0)
     p = _plan(ex)
+    assert p.breakeven == 61600               # 비용 후 본전 체결가 61,500 + 매도 슬리피지 1틱
     p.update_after_bar(61400, ex, COSTS)      # +100: 아직 조건 없음
     assert p.stop == 61100
-    p.update_after_bar(61500, ex, COSTS)      # +200 ≥ 150: 본전(비용 포함) 61500 > 추적 61200
-    assert p.stop_kind == "breakeven" and p.stop == p.breakeven == 61500
-    p.update_after_bar(61800, ex, COSTS)      # +500 ≥ 400: 추적 배수 1 → 61700
-    assert (p.stop, p.stop_kind) == (61700, "trail")
+    p.update_after_bar(61500, ex, COSTS)      # +200 ≥ 150 이지만 본전 61,600 이 고점 이상이라 적용하지 않는다
+    assert (p.stop, p.stop_kind) == (61200, "trail")
+    p.update_after_bar(61700, ex, COSTS)      # 고점 61,700 > 본전 → 본전 61,600 > 추적 61,400
+    assert (p.stop, p.stop_kind) == (61600, "breakeven")
+    p.update_after_bar(62300, ex, COSTS)      # +1,000 ≥ 600: 추적 배수 1 → 62,200
+    assert (p.stop, p.stop_kind) == (62200, "trail")
+
+
+@pytest.mark.parametrize("entry", [1_234, 4_990, 19_990, 30_000, 49_950, 61_300, 199_900, 480_000])
+def test_breakeven_exit_has_no_loss_after_slippage(entry: int) -> None:
+    # 본전 손절가에서 청산하면 매도 슬리피지·수수료·거래세를 다 빼도 손실이 없어야 한다
+    from mps.common.costs import slipped_price
+    from mps.common.ticks import round_to_tick
+    from mps.features.labels import net_return
+
+    e = round_to_tick(entry, COSTS.tick_size_table, "nearest")
+    p = _plan(EX, e, 100.0)
+    fill = slipped_price(p.breakeven, "sell", COSTS)
+    assert net_return(e, fill, COSTS) >= 0
 
 
 def test_check_bar_priorities() -> None:
@@ -143,13 +159,13 @@ def test_scan_bars_matches_bar_by_bar(seed: int) -> None:
 
 def test_tie_between_trail_and_breakeven_has_one_reason() -> None:
     # 추적 손절가와 본전 손절가가 호가단위 내림 뒤 같은 가격이면, 분봉 반복과 scan_bars 가 같은 사유를 내야 한다
-    # 진입 30,000, 일 ATR 660: 고점 30,450 → 추적 30,450 − 330 = 30,120 → 30,100 = 본전 30,100
+    # 진입 30,000, 일 ATR 660: 고점 30,500 → 추적 30,500 − 330 = 30,170 → 30,150 = 본전 30,150
     ex = ExitParams(hard_stop_atr=0.5, trail_atr=0.5, trail_min_pct=0.002, trail_max_pct=0.15,
                     breakeven_trigger_atr=0.3, tighten_trigger_atr=1.0, tighten_trail_atr=0.3, target_atr=0.0,
                     trend_exit=False)
     o = np.array([30000, 30200, 30400, 30300], dtype=np.int64)
-    h = np.array([30250, 30300, 30450, 30300], dtype=np.int64)
-    lo = np.array([30000, 30150, 30350, 30000], dtype=np.int64)
+    h = np.array([30250, 30300, 30500, 30300], dtype=np.int64)
+    lo = np.array([30000, 30200, 30400, 30000], dtype=np.int64)
     c = np.array([30200, 30250, 30400, 30050], dtype=np.int64)
     a, b = _plan(ex, 30000, 660.0), _plan(ex, 30000, 660.0)
     want = None
@@ -160,7 +176,7 @@ def test_tie_between_trail_and_breakeven_has_one_reason() -> None:
             break
         a.update_after_bar(int(h[t]), ex, COSTS)
     got = b.scan_bars(o, h, lo, c, ex, COSTS)
-    assert want is not None and want[0] == 3
+    assert want == (3, 30150, "breakeven")
     assert got == want
 
 
