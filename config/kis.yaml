@@ -47,6 +47,8 @@ minute_backfill:
   max_consecutive_errors: 20
   # part 파일 하나에 묶을 종목 수. 끊기면 아직 저장하지 않은 묶음만 다시 받는다 (50종목 ≈ 4분)
   batch_symbols: 50
+  # --keep-going: 네트워크 끊김·호출 한도로 멈췄을 때 다시 시도하기까지 기다리는 시간 (분)
+  retry_wait_minutes: 10
 
 master:
   # KIS 종목 마스터 파일 (매일 아침 갱신). raw/listing/<받은 날짜>/ 에 원본 zip 을 그대로 쌓는다

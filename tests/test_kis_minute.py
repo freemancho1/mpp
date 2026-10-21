@@ -306,3 +306,10 @@ def test_batch_flushed_when_day_changes(tmp_path: Path) -> None:
     assert storage.list_dates(base) == [d0, DAY]
     first = storage.read_date(base, d0)
     assert from_epoch_ns(int(first["ts"].iloc[0])).astimezone(KST).date() == d0
+
+
+def test_seconds_until_blackout_end() -> None:
+    wed = dt.date(2026, 10, 21)
+    assert km.seconds_until_blackout_end(kst(wed, dt.time(15, 0)), SETTINGS) == 40 * 60
+    assert km.seconds_until_blackout_end(kst(wed, dt.time(16, 0)), SETTINGS) == 0
+    assert km.seconds_until_blackout_end(kst(dt.date(2026, 10, 24), dt.time(10, 0)), SETTINGS) == 0  # 토요일

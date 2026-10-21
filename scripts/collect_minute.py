@@ -10,6 +10,8 @@
 - --kospi: 오늘 KIS 종목 마스터를 raw/listing/ 에 받아 KOSPI 주권(보통주·우선주) 전체를 시가총액 순으로 받는다
 - 결과는 데이터 루트 raw/minute/ 아래에만 추가한다. 로그는 logs/collect_minute.log
 - 거래일 장중(blackout, config/kis.yaml)에는 멈춘다
+- --keep-going: 멈춰도 스스로 다시 시작한다. blackout 이면 끝날 때까지, 네트워크·호출 한도면 retry_wait_minutes 뒤.
+  다 받으면(또는 종목 오류가 계속되면) 끝난다. 세션·테더링이 끊겨도 수집을 이어 가려고 setsid nohup 으로 띄운다
 """
 
 from __future__ import annotations
@@ -18,13 +20,14 @@ import argparse
 import datetime as dt
 import logging
 import sys
+import time
 from pathlib import Path
 
 import _bootstrap  # noqa: F401
 
 from mps.collect import kis_master as kmst
 from mps.collect import kis_minute as km
-from mps.collect.kis_rest import KisRestClient, load_credentials, load_kis_settings
+from mps.collect.kis_rest import KisApiError, KisRestClient, KisSettings, load_credentials, load_kis_settings
 from mps.common.config import load_paths
 from mps.common.logging import setup_logging
 from mps.common.timeutil import now_kst
@@ -57,6 +60,8 @@ def main() -> None:
     ap.add_argument("--max-tasks", type=int, default=None, help="이번 실행에서 받을 종목·날짜 수 상한")
     ap.add_argument("--dry-run", action="store_true", help="받을 양만 계산하고 분봉은 받지 않는다")
     ap.add_argument("--recheck-empty", action="store_true", help="빈 결과로 기록된 종목·날짜도 다시 묻는다")
+    ap.add_argument("--keep-going", action="store_true",
+                    help="멈춰도 다시 시작 (blackout 은 끝날 때까지, 네트워크·호출 한도는 retry_wait_minutes 뒤)")
     ap.add_argument("--ignore-blackout", action="store_true",
                     help="장중에도 돌린다 (매매 엔진이 같은 키를 쓰지 않을 때만)")
     args = ap.parse_args()
@@ -66,14 +71,34 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     settings = km.load_backfill_settings()
-    now = now_kst()
-    symbols = km.order_symbols(_symbols(args, paths["raw_listing"], now.date()), settings.calendar_symbol)
     kis = load_kis_settings()
     if kis.mode != "paper":
         sys.exit(f"백필은 모의투자 서버에서만 돌린다 (trading_mode={kis.mode})")
+    symbols = km.order_symbols(_symbols(args, paths["raw_listing"], now_kst().date()), settings.calendar_symbol)
+    while True:
+        try:
+            stopped = _run_once(args, symbols, settings, kis, paths["raw_minute"], log)
+        except KisApiError as e:  # 거래일 조회·토큰 발급 중 네트워크 끊김 등
+            log.warning("실행 중 KIS 호출 실패: %s", e)
+            stopped = "network"
+        if stopped in ("done", "errors") or not args.keep_going:
+            break
+        wait = km.seconds_until_blackout_end(now_kst(), settings) if stopped == "blackout" else 0.0
+        wait = wait or settings.retry_wait_minutes * 60
+        log.info("--keep-going: %s 로 멈춤, %.0f분 뒤 다시 시작", stopped, wait / 60)
+        time.sleep(wait + 5)
+    if stopped != "done":
+        sys.exit(1)
+
+
+def _run_once(args: argparse.Namespace, symbols: list[str], settings: km.MinuteBackfillSettings, kis: KisSettings,
+              base: Path, log: logging.Logger) -> str:
+    """백필 1회. 반환: 멈춘 이유 (done | blackout | rate_limit | network | errors)."""
+    now = now_kst()
+    if km.in_blackout(now, settings) and not args.ignore_blackout:
+        return "blackout"
     end = args.end or km.last_complete_day(now, settings)
     start = args.start or now.date() - dt.timedelta(days=settings.lookback_days)
-    base = paths["raw_minute"]
     empty_log = km.EmptyLog(base)
 
     with KisRestClient(kis, load_credentials()) as client:
@@ -88,7 +113,7 @@ def main() -> None:
                  len(symbols), len(days), days[0] if days else "-", days[-1] if days else "-",
                  total, len(tasks), est_hours)
         if args.dry_run or not tasks:
-            return
+            return "done"
         if args.ignore_blackout:
             log.warning("blackout 무시: 장중에도 돌린다")
         res = km.run_backfill(client, tasks, base, settings, empty_log, ignore_blackout=args.ignore_blackout)
@@ -96,8 +121,7 @@ def main() -> None:
              res.calls)
     for sample in res.error_samples:
         log.info("  오류 예: %s", sample)
-    if res.stopped != "done":
-        sys.exit(1)
+    return res.stopped
 
 
 if __name__ == "__main__":

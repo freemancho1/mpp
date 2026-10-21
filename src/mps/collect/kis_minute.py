@@ -56,6 +56,7 @@ class MinuteBackfillSettings:
     calendar_symbol: str
     max_consecutive_errors: int
     batch_symbols: int
+    retry_wait_minutes: float
 
 
 def load_backfill_settings(config_dir: Path | None = None) -> MinuteBackfillSettings:
@@ -72,12 +73,13 @@ def load_backfill_settings(config_dir: Path | None = None) -> MinuteBackfillSett
             calendar_symbol=str(m["calendar_symbol"]),
             max_consecutive_errors=int(m["max_consecutive_errors"]),
             batch_symbols=int(m["batch_symbols"]),
+            retry_wait_minutes=float(m["retry_wait_minutes"]),
         )
     except KeyError as e:
         raise ConfigError(f"kis.yaml minute_backfill 에 필수 항목이 없습니다: {e}") from e
     if not s.session_start < s.session_end or not s.blackout_start < s.blackout_end:
         raise ConfigError("minute_backfill 시각은 시작 < 끝 이어야 합니다")
-    if s.lookback_days <= 0 or s.max_consecutive_errors <= 0 or s.batch_symbols <= 0:
+    if s.lookback_days <= 0 or s.max_consecutive_errors <= 0 or s.batch_symbols <= 0 or s.retry_wait_minutes <= 0:
         raise ConfigError("lookback_days, max_consecutive_errors, batch_symbols 는 양수여야 합니다")
     if not (len(s.calendar_symbol) == 6 and s.calendar_symbol.isdigit()):
         raise ConfigError(f"calendar_symbol 은 6자리 종목코드여야 합니다: {s.calendar_symbol!r}")
@@ -226,6 +228,14 @@ def in_blackout(now: dt.datetime, settings: MinuteBackfillSettings) -> bool:
     """평일 blackout 시간대(장중)이면 True. 주말은 False. 휴장 평일도 보수적으로 True 로 본다."""
     local = to_kst(now)
     return local.weekday() < 5 and settings.blackout_start <= local.time() < settings.blackout_end
+
+
+def seconds_until_blackout_end(now: dt.datetime, settings: MinuteBackfillSettings) -> float:
+    """blackout 중이면 오늘 blackout_end 까지 남은 초, 아니면 0."""
+    if not in_blackout(now, settings):
+        return 0.0
+    local = to_kst(now)
+    return (kst(local.date(), settings.blackout_end) - local).total_seconds()
 
 
 def last_complete_day(now: dt.datetime, settings: MinuteBackfillSettings) -> dt.date:

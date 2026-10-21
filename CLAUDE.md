@@ -45,7 +45,10 @@
   - 매일 장 마감 후 같은 연결 실행을 다시 돌리면 그날 분봉까지 이어 받는다
   - 단계별: `collect_daily.py --kospi` → `build_universe.py --start 2025-10-01` → `collect_minute.py --symbols-file <universe/날짜/union.txt> [--max-tasks N] [--dry-run]`
   - 끊기면 같은 명령을 다시 실행하면 빠진 것부터 이어 받는다. 거래일 08:30~15:40 에는 스스로 멈춘다
+  - 분봉 `--keep-going`: blackout·네트워크 끊김 뒤 스스로 다시 시작한다. 세션과 분리해 띄운다: `setsid nohup conda run --no-capture-output -n ai_dev python scripts/collect_minute.py --symbols-file <union.txt> --keep-going > <데이터 루트>/logs/collect_minute_run.out 2>&1 < /dev/null &`
+  - 일봉 `--snapshot YYYY-MM-DD`: 끊긴 지난 스냅숏을 이어 받는다 (그 뒤 끝난 거래일이 없을 때만, 예: 다음 날 장 전)
   - 같은 APP KEY 로 KIS 를 부르는 다른 프로세스와 동시에 돌리지 않는다 (호출 한도 초당 약 1회를 나눠 쓴다)
+- KIS 모의 주문 시험 (장중 09:00~15:20, 수집기가 호출 중이 아닐 때): `conda run -n ai_dev python scripts/paper_order_test.py`
 
 ---
 
