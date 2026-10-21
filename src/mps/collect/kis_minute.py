@@ -1,7 +1,9 @@
 """KIS REST 1분봉 백필.
 
-- 일별 분봉 조회(FHKST03010230)로 종목·날짜 하루치를 받아 raw/minute/<종목>/<날짜>/ 에 한 part 로 저장한다
-- 하루치를 다 받은 뒤에만 저장한다. part 가 있으면 그 종목·날짜는 완료된 것이다
+- 일별 분봉 조회(FHKST03010230)로 종목·날짜 하루치를 받아 raw/minute/<날짜>/part-NNNNN.parquet 에 저장한다
+  part 하나에 여러 종목(batch_symbols 개)을 묶는다. 종목 수만큼 작은 파일이 생기지 않게 하려는 것이다
+- 종목마다 하루치를 다 받은 뒤에만 묶음에 넣는다. part 에 들어 있는 종목·날짜는 완료된 것이다
+- 끊기면 아직 저장하지 않은 묶음(최대 batch_symbols 종목)만 다시 받는다
 - 데이터가 없는 종목·날짜(상장 전, 거래정지, 조회 범위 밖)는 빈 결과 기록(_empty.csv)에 추가해 다시 묻지 않는다
 - 순서는 가장 오래된 날짜부터, 같은 날짜 안에서는 기준 종목(calendar_symbol)을 맨 앞에 두고 주어진 종목 순서다
 - 기준 종목 분봉이 빈 날짜는 조회 범위 밖으로 보고 그날 다른 종목은 묻지 않는다 (범위 밖 날짜에 낭비하는 호출을 막는다)
@@ -53,6 +55,7 @@ class MinuteBackfillSettings:
     lookback_days: int
     calendar_symbol: str
     max_consecutive_errors: int
+    batch_symbols: int
 
 
 def load_backfill_settings(config_dir: Path | None = None) -> MinuteBackfillSettings:
@@ -68,13 +71,14 @@ def load_backfill_settings(config_dir: Path | None = None) -> MinuteBackfillSett
             lookback_days=int(m["lookback_days"]),
             calendar_symbol=str(m["calendar_symbol"]),
             max_consecutive_errors=int(m["max_consecutive_errors"]),
+            batch_symbols=int(m["batch_symbols"]),
         )
     except KeyError as e:
         raise ConfigError(f"kis.yaml minute_backfill 에 필수 항목이 없습니다: {e}") from e
     if not s.session_start < s.session_end or not s.blackout_start < s.blackout_end:
         raise ConfigError("minute_backfill 시각은 시작 < 끝 이어야 합니다")
-    if s.lookback_days <= 0 or s.max_consecutive_errors <= 0:
-        raise ConfigError("lookback_days, max_consecutive_errors 는 양수여야 합니다")
+    if s.lookback_days <= 0 or s.max_consecutive_errors <= 0 or s.batch_symbols <= 0:
+        raise ConfigError("lookback_days, max_consecutive_errors, batch_symbols 는 양수여야 합니다")
     if not (len(s.calendar_symbol) == 6 and s.calendar_symbol.isdigit()):
         raise ConfigError(f"calendar_symbol 은 6자리 종목코드여야 합니다: {s.calendar_symbol!r}")
     return s
@@ -207,10 +211,15 @@ def plan_backfill(symbols: Sequence[str], days: Sequence[dt.date], base_dir: Pat
     calendar_symbol 이 주어지면 (calendar_symbol, 날짜) 가 skip(빈 결과)에 있는 날짜는 통째로 뺀다.
     """
     skip = skip or set()
-    done = {sym: set(storage.list_days(base_dir, sym)) for sym in symbols}
     dead = {d for s, d in skip if s == calendar_symbol} if calendar_symbol else set()
-    return [(day, sym) for day in sorted(days) if day not in dead for sym in symbols
-            if day not in done[sym] and (sym, day) not in skip]
+    stored = set(storage.list_dates(base_dir))
+    tasks: list[tuple[dt.date, str]] = []
+    for day in sorted(days):
+        if day in dead:
+            continue
+        done = storage.date_symbols(base_dir, day) if day in stored else set()
+        tasks += [(day, sym) for sym in symbols if sym not in done and (sym, day) not in skip]
+    return tasks
 
 
 def in_blackout(now: dt.datetime, settings: MinuteBackfillSettings) -> bool:
@@ -253,7 +262,21 @@ def run_backfill(client: KisRestClient, tasks: Sequence[tuple[dt.date, str]], ba
     calls_before = client.calls
     consecutive = 0
     dead_days: set[dt.date] = set()
+    batch: list[pd.DataFrame] = []
+    batch_day: dt.date | None = None
+
+    def flush() -> None:
+        nonlocal batch
+        if batch and batch_day is not None:
+            df = pd.concat(batch, ignore_index=True)
+            storage.append_date_part(df, base_dir, batch_day)
+            result.saved += len(batch)
+        batch = []
+
     for i, (day, symbol) in enumerate(tasks):
+        if day != batch_day:
+            flush()
+            batch_day = day
         if day in dead_days:
             continue
         if not ignore_blackout and in_blackout(now(), settings):
@@ -285,12 +308,13 @@ def run_backfill(client: KisRestClient, tasks: Sequence[tuple[dt.date, str]], ba
                 dead_days.add(day)
                 log.info("%s: 기준 종목 분봉이 없어 조회 범위 밖으로 보고 건너뜁니다", day)
         else:
-            if not storage.has_day(base_dir, symbol, day):
-                storage.append_part(df, base_dir, symbol, day)
-            result.saved += 1
+            batch.append(df)
+            if len(batch) >= settings.batch_symbols:
+                flush()
         if progress_every and (i + 1) % progress_every == 0:
             log.info("진행 %d/%d (%s %s), 저장 %d, 빈 결과 %d, 오류 %d, 호출 %d",
                      i + 1, len(tasks), day, symbol, result.saved, result.empty, result.errors,
                      client.calls - calls_before)
+    flush()  # 멈출 때도 다 받은 종목은 저장한다
     result.calls = client.calls - calls_before
     return result

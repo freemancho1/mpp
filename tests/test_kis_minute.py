@@ -157,7 +157,7 @@ def test_plan_is_oldest_first_and_skips_done(tmp_path: Path) -> None:
     base = tmp_path / "minute"
     d1, d2, d3 = dt.date(2025, 10, 22), dt.date(2025, 10, 23), dt.date(2025, 10, 24)
     df = km.parse_minute_rows(DAY_ROWS, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
-    storage.append_part(df, base, "005930", d2)
+    storage.append_date_part(df, base, d2)
     plan = km.plan_backfill(["005930", "000660"], [d3, d1, d2], base, skip={("000660", d1)})
     assert plan == [(d1, "005930"), (d2, "000660"), (d3, "005930"), (d3, "000660")]
 
@@ -190,7 +190,8 @@ def test_run_saves_logs_empty_and_resumes(tmp_path: Path) -> None:
     tasks = km.plan_backfill(["005930"], days, base, empty.load())
     res = km.run_backfill(client, tasks, base, SETTINGS, empty, now=_evening)
     assert (res.saved, res.empty, res.errors, res.stopped) == (1, 1, 0, "done")
-    assert len(storage.read_day(base, "005930", DAY)) == 381
+    assert len(storage.read_date(base, DAY, ["005930"])) == 381
+    assert [p.name for p in storage.date_dir(base, DAY).iterdir()] == ["part-00000.parquet"]
     assert empty.load() == {("005930", dt.date(2026, 10, 19))}
     # 다시 계획하면 할 일이 없다
     assert km.plan_backfill(["005930"], days, base, empty.load()) == []
@@ -205,7 +206,7 @@ def test_run_stops_on_rate_limit_and_keeps_completed(tmp_path: Path) -> None:
     tasks = [(DAY, "005930"), (DAY, "000660")]
     res = km.run_backfill(client, tasks, base, SETTINGS, km.EmptyLog(base), now=_evening)
     assert res.stopped == "rate_limit" and res.saved == 1
-    assert storage.has_day(base, "005930", DAY) and not storage.has_day(base, "000660", DAY)
+    assert storage.date_symbols(base, DAY) == {"005930"}  # 멈춰도 다 받은 종목은 저장된다
     assert km.plan_backfill(["005930", "000660"], [DAY], base) == [(DAY, "000660")]
 
 
@@ -241,7 +242,7 @@ def test_run_stops_on_network_failure(tmp_path: Path) -> None:
     res = km.run_backfill(_client(tmp_path, handler, FakeTime(), max_retries=1), [(DAY, "005930")], base,
                           SETTINGS, km.EmptyLog(base), now=_evening)
     assert res.stopped == "network" and res.saved == 0
-    assert not storage.has_day(base, "005930", DAY)
+    assert storage.list_dates(base) == []
 
 
 # ----- 저장소 원자성 -----
@@ -275,3 +276,33 @@ def test_calendar_symbol_first_and_dead_day_skipped(tmp_path: Path) -> None:
     assert [c[:2] for c in fake.minute_calls if c[1] == "20251010"] == [("005930", "20251010")]
     # 다음 실행 계획에서도 그 날짜는 통째로 빠진다
     assert km.plan_backfill(syms, [old, DAY], base, empty.load(), SETTINGS.calendar_symbol) == []
+
+
+def test_symbols_batched_into_parts_and_resume(tmp_path: Path) -> None:
+    import dataclasses
+
+    base = tmp_path / "minute"
+    syms = [f"{i:06d}" for i in range(7)]
+    fake = FakeKis(minute={(s, "20261020"): DAY_ROWS for s in syms})
+    settings = dataclasses.replace(SETTINGS, batch_symbols=3)
+    tasks = km.plan_backfill(syms, [DAY], base)
+    res = km.run_backfill(_client(tmp_path, fake), tasks[:5], base, settings, km.EmptyLog(base), now=_evening)
+    assert res.saved == 5
+    parts = sorted(p.name for p in storage.date_dir(base, DAY).iterdir())
+    assert parts == ["part-00000.parquet", "part-00001.parquet"]  # 3종목 + 멈출 때 남은 2종목
+    assert km.plan_backfill(syms, [DAY], base) == [(DAY, "000005"), (DAY, "000006")]
+    df = storage.read_date(base, DAY)
+    assert df.groupby("symbol").size().tolist() == [381] * 5
+    assert len(storage.read_date(base, DAY, ["000001"])) == 381
+
+
+def test_batch_flushed_when_day_changes(tmp_path: Path) -> None:
+    base = tmp_path / "minute"
+    d0 = dt.date(2026, 10, 19)
+    rows19 = [dict(r, stck_bsop_date="20261019") for r in DAY_ROWS]
+    fake = FakeKis(minute={("005930", "20261019"): rows19, ("005930", "20261020"): DAY_ROWS})
+    tasks = km.plan_backfill(["005930"], [d0, DAY], base)
+    km.run_backfill(_client(tmp_path, fake), tasks, base, SETTINGS, km.EmptyLog(base), now=_evening)
+    assert storage.list_dates(base) == [d0, DAY]
+    first = storage.read_date(base, d0)
+    assert from_epoch_ns(int(first["ts"].iloc[0])).astimezone(KST).date() == d0
