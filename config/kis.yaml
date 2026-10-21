@@ -79,3 +79,19 @@ orders:
     live: {}
   # 미체결 주문 체결 확인 조회 주기 (초). WebSocket 체결통보를 붙이기 전까지 쓰는 방식
   poll_interval_seconds: 2.0
+
+realtime:
+  # KIS 실시간 WebSocket 수집 (raw/ticks, raw/orderbook). 지난 것은 다시 받을 수 없어 매일 장중에 돌린다
+  # 대상: symbols.yaml 의 매매 종목 + 아래 시장 맥락 종목. KIS 한 세션 구독 상한은 약 41건 (종목당 체결·호가 2건)
+  context_symbols: ["069500"]
+  tr_ids:
+    tick: H0STCNT0        # 국내주식 실시간 체결가 (KRX)
+    orderbook: H0STASP0   # 국내주식 실시간 호가 (KRX)
+  # 수집 시간 (KST). 장전 동시호가부터 종가 단일가 뒤까지. 일찍 띄우면 시작 시각까지 기다리고, 끝 시각에 저장하고 끝낸다
+  session_start: "08:30"
+  session_end: "15:45"
+  # 받은 레코드를 part 파일로 내리는 주기 (초). 끊기면 최대 이만큼의 파싱 결과를 잃는다 (원문 텍스트는 바로 쓴다)
+  flush_seconds: 60
+  # 끊겼을 때 다시 접속하기까지 대기 (지수 백오프, 초)
+  reconnect_base_seconds: 1.0
+  reconnect_max_seconds: 60.0
