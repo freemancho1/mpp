@@ -1,7 +1,8 @@
 """KIS Open API REST 클라이언트 (동기).
 
 - 접근 토큰 발급과 파일 캐시, 호출 제한(APP KEY 하나당 하나), 재시도(지수 백오프)를 한곳에서 처리한다
-- 장 마감 후 일괄 수집용 동기 클라이언트다. 실시간 엔진의 이벤트 루프 안에서는 쓰지 않는다
+- 동기 클라이언트다. 실시간 엔진에서는 이벤트 루프 밖(asyncio.to_thread)에서만 부른다
+- 주문(POST)은 서버가 처리했을 수 있는 실패를 다시 보내지 않는다 (중복 주문 방지, KisOrderUnknownError)
 - 접속 서버는 trading_mode.yaml 의 mode 로 정한다 (기본 paper = 모의투자 서버)
 - 키·토큰 값은 로그·예외 메시지·repr 에 남기지 않는다
 """
@@ -53,6 +54,10 @@ class KisApiError(RuntimeError):
 
 class KisRateLimitError(KisApiError):
     """호출 한도 초과(EGW00201)가 재시도 후에도 계속될 때 발생한다. 수집은 멈추고 나중에 이어 받는다."""
+
+
+class KisOrderUnknownError(KisApiError):
+    """주문 요청을 보냈지만 결과를 모를 때 (응답 시간 초과, 코드 없는 5xx 등). 다시 보내지 말고 주문 조회로 확인한다."""
 
 
 @dataclass(frozen=True)
@@ -339,6 +344,19 @@ class KisRestClient:
         재시도: 호출 한도 초과(EGW00201), 게이트웨이 코드 없는 5xx, 네트워크 오류 → 지수 백오프.
         토큰 무효(EGW00121/00123) → 한 번 새로 발급해 다시 보낸다. 그 밖의 오류는 바로 올린다.
         """
+        return self._request("GET", path, tr_id, params=params, tr_cont=tr_cont)
+
+    def post(self, path: str, tr_id: str, body: Mapping[str, str]) -> KisResponse:
+        """주문 등 상태를 바꾸는 POST. rt_cd == "0" 이면 KisResponse, 아니면 KisApiError.
+
+        서버가 처리하지 않은 것이 확실한 경우만 다시 보낸다: 호출 한도 초과, 연결 실패(요청이 나가지 않음), 토큰 무효 1회.
+        보낸 뒤 응답을 못 받았거나 코드 없는 5xx 면 KisOrderUnknownError (재시도 없음).
+        """
+        return self._request("POST", path, tr_id, body=body)
+
+    def _request(self, method: str, path: str, tr_id: str, params: Mapping[str, str] | None = None,
+                 body: Mapping[str, str] | None = None, tr_cont: str = "") -> KisResponse:
+        is_post = method == "POST"
         token_retried = False
         attempt = 0
         while True:
@@ -354,26 +372,35 @@ class KisRestClient:
                 headers["tr_cont"] = tr_cont
             self._limiter.acquire()
             try:
-                r = self._http.get(path, params=dict(params), headers=headers)
+                if is_post:
+                    r = self._http.post(path, json=dict(body or {}), headers=headers)
+                else:
+                    r = self._http.get(path, params=dict(params or {}), headers=headers)
             except httpx.TransportError as e:
                 self.calls += 1
+                not_sent = isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
+                if is_post and not not_sent:
+                    raise KisOrderUnknownError(None, "unknown", type(e).__name__, tr_id) from e
                 if attempt >= self.settings.max_retries:
                     raise KisApiError(None, "network", type(e).__name__, tr_id) from e
                 self._backoff(attempt, tr_id, type(e).__name__)
                 attempt += 1
                 continue
             self.calls += 1
-            body = _json(r)
-            code = str(body.get("msg_cd") or "")
-            if r.status_code == 200 and body.get("rt_cd") == "0":
-                return KisResponse(body=body, tr_cont=r.headers.get("tr_cont", ""))
-            message = str(body.get("msg1") or "").strip()
+            resp = _json(r)
+            code = str(resp.get("msg_cd") or "")
+            if r.status_code == 200 and resp.get("rt_cd") == "0":
+                return KisResponse(body=resp, tr_cont=r.headers.get("tr_cont", ""))
+            message = str(resp.get("msg1") or "").strip()
             if code in TOKEN_INVALID_CODES and not token_retried:
                 log.warning("접근 토큰 거부 (%s), 새로 발급", code)
                 self._invalidate_token()
                 token_retried = True
                 continue
-            retryable = code == RATE_LIMIT_CODE or (r.status_code >= 500 and not code)
+            server_error = r.status_code >= 500 and not code
+            if is_post and server_error:
+                raise KisOrderUnknownError(r.status_code, "unknown", message, tr_id)
+            retryable = code == RATE_LIMIT_CODE or server_error
             if not retryable:
                 raise KisApiError(r.status_code, code, message, tr_id)
             if attempt >= self.settings.max_retries:

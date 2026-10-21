@@ -13,6 +13,7 @@ import pytest
 from mps.collect.kis_rest import (
     KisApiError,
     KisCredentials,
+    KisOrderUnknownError,
     KisRateLimitError,
     KisRestClient,
     RateLimiter,
@@ -309,3 +310,64 @@ def test_approval_key(tmp_path: Path) -> None:
     assert client.approval_key() == "WS-KEY"
     sent = router.requests[0].read().decode()
     assert '"secretkey"' in sent
+
+
+ORDER_PATH = "/uapi/domestic-stock/v1/trading/order-cash"
+ORDER_OK = {"rt_cd": "0", "msg_cd": "40600000", "msg1": "모의투자 매수주문이 완료 되었습니다.",
+            "output": {"KRX_FWDG_ORD_ORGNO": "00950", "ODNO": "0000012345", "ORD_TMD": "091502"}}
+
+
+def test_post_sends_json_body(tmp_path: Path) -> None:
+    router = Router({"/oauth2/tokenP": [_token_response()], ORDER_PATH: [httpx.Response(200, json=ORDER_OK)]})
+    resp = _client(tmp_path, router).post(ORDER_PATH, "VTTC0012U", {"PDNO": "005930", "ORD_QTY": "1"})
+    req = [r for r in router.requests if r.url.path == ORDER_PATH][0]
+    assert req.method == "POST" and req.headers["tr_id"] == "VTTC0012U"
+    assert b'"PDNO": "005930"' in req.content or b'"PDNO":"005930"' in req.content
+    assert resp.body["output"]["ODNO"] == "0000012345"
+
+
+def test_post_retries_rate_limit_because_server_did_not_process(tmp_path: Path) -> None:
+    limited = httpx.Response(500, json={"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "초당 거래건수를 초과하였습니다."})
+    router = Router({"/oauth2/tokenP": [_token_response()],
+                     ORDER_PATH: [limited, httpx.Response(200, json=ORDER_OK)]})
+    _client(tmp_path, router).post(ORDER_PATH, "VTTC0012U", {})
+    assert router.count(ORDER_PATH) == 2
+
+
+def test_post_retries_connect_error_because_request_was_not_sent(tmp_path: Path) -> None:
+    state = {"fails": 1}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return _token_response()
+        if state["fails"]:
+            state["fails"] -= 1
+            raise httpx.ConnectError("tethering dropped")
+        return httpx.Response(200, json=ORDER_OK)
+
+    assert _client(tmp_path, handler).post(ORDER_PATH, "VTTC0012U", {}).body["rt_cd"] == "0"
+
+
+@pytest.mark.parametrize("failure", ["timeout", "5xx"])
+def test_post_never_resends_when_outcome_unknown(tmp_path: Path, failure: str) -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return _token_response()
+        sent.append(request)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("no response")
+        return httpx.Response(502, text="bad gateway")
+
+    with pytest.raises(KisOrderUnknownError):
+        _client(tmp_path, handler).post(ORDER_PATH, "VTTC0012U", {})
+    assert len(sent) == 1  # 중복 주문 방지
+
+
+def test_post_business_reject_not_retried(tmp_path: Path) -> None:
+    body = {"rt_cd": "1", "msg_cd": "40310000", "msg1": "모의투자 주문가능금액을 초과 했습니다"}
+    router = Router({"/oauth2/tokenP": [_token_response()], ORDER_PATH: [httpx.Response(200, json=body)]})
+    with pytest.raises(KisApiError) as e:
+        _client(tmp_path, router).post(ORDER_PATH, "VTTC0012U", {})
+    assert not isinstance(e.value, KisOrderUnknownError) and router.count(ORDER_PATH) == 1
