@@ -63,6 +63,7 @@ def test_union_ordered_by_best_rank() -> None:
     u = pd.DataFrame({"month": [1, 1, 2, 2], "symbol": ["A", "B", "C", "A"], "rank": [1, 2, 1, 2],
                       "avg_value": [0, 0, 0, 0]})
     assert uv.union_symbols(u) == ["A", "C", "B"]
+    assert uv.union_symbols(u, ("069500", "C")) == ["069500", "C", "A", "B"]
 
 
 def test_trading_days_from_daily() -> None:

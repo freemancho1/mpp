@@ -26,6 +26,7 @@ class UniverseSettings:
     min_history_days: int
     min_price: int
     exclude_preferred: bool
+    extra_minute_symbols: tuple[str, ...] = ()
 
 
 def load_universe_settings(config_dir: Path | None = None) -> UniverseSettings:
@@ -34,7 +35,8 @@ def load_universe_settings(config_dir: Path | None = None) -> UniverseSettings:
     try:
         s = UniverseSettings(top_n=int(d["top_n"]), window_days=int(d["window_days"]),
                              min_history_days=int(d["min_history_days"]), min_price=int(d["min_price"]),
-                             exclude_preferred=bool(d["exclude_preferred"]))
+                             exclude_preferred=bool(d["exclude_preferred"]),
+                             extra_minute_symbols=tuple(str(c) for c in d.get("extra_minute_symbols") or ()))
     except KeyError as e:
         raise ConfigError(f"universe.yaml 에 필수 항목이 없습니다: {e}") from e
     if min(s.top_n, s.window_days) <= 0 or s.min_history_days < s.window_days or s.min_price < 0:
@@ -80,10 +82,11 @@ def monthly_universe(daily: pd.DataFrame, month_days: list[dt.date], settings: U
     return pd.concat(out, ignore_index=True)[cols]
 
 
-def union_symbols(universe: pd.DataFrame) -> list[str]:
-    """기간 내 한 번이라도 종목군에 든 종목. 가장 좋았던 순위 순 (같으면 코드 순)."""
+def union_symbols(universe: pd.DataFrame, extra: tuple[str, ...] = ()) -> list[str]:
+    """분봉 수집 대상: extra 를 맨 앞에, 이어서 기간 내 한 번이라도 종목군에 든 종목 (최고 순위 순, 같으면 코드 순)."""
     best = universe.groupby("symbol")["rank"].min().reset_index()
-    return best.sort_values(["rank", "symbol"], kind="stable")["symbol"].tolist()
+    ranked = best.sort_values(["rank", "symbol"], kind="stable")["symbol"].tolist()
+    return list(dict.fromkeys([*extra, *ranked]))
 
 
 def trading_days_from_daily(daily: pd.DataFrame) -> list[dt.date]:

@@ -46,7 +46,7 @@ def main() -> None:
     days = uv.trading_days_from_daily(daily)
     months = uv.month_first_days(days, args.start, snap)
     u = uv.monthly_universe(daily, months, settings, preferred)
-    union = uv.union_symbols(u)
+    union = uv.union_symbols(u, settings.extra_minute_symbols)
     out = paths["universe"] / snap.isoformat()
     out.mkdir(parents=True, exist_ok=True)
     u.to_csv(out / "monthly.csv", index=False)
