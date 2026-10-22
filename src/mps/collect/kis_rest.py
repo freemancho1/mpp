@@ -299,9 +299,7 @@ class KisRestClient:
         payload = {"grant_type": "client_credentials", "appkey": self._creds.app_key,
                    "appsecret": self._creds.app_secret}
         for attempt in range(2):
-            self._limiter.acquire()
-            r = self._http.post("/oauth2/tokenP", json=payload)
-            self.calls += 1
+            r = self._post_auth("/oauth2/tokenP", payload, "tokenP")
             body = _json(r)
             if r.status_code == 200 and body.get("access_token"):
                 self._token = str(body["access_token"])
@@ -319,17 +317,28 @@ class KisRestClient:
             raise KisApiError(r.status_code, code, message, "tokenP")
         raise AssertionError("unreachable")
 
+    def _post_auth(self, path: str, payload: Mapping[str, str], name: str) -> httpx.Response:
+        """인증용 POST 1회. 네트워크 오류는 KisApiError(code="network") 로 바꿔 올린다.
+
+        2026-10-22: 테더링이 끊긴 상태에서 토큰을 새로 발급하다 httpx 예외가 그대로 올라가
+        --keep-going 재시도 고리(KisApiError 만 잡음)를 벗어나 백필이 죽었다.
+        """
+        self._limiter.acquire()
+        self.calls += 1
+        try:
+            return self._http.post(path, json=dict(payload))
+        except httpx.TransportError as e:
+            raise KisApiError(None, "network", type(e).__name__, name) from e
+
     def _invalidate_token(self) -> None:
         self._token, self._expires_at = None, 0.0
         self._store.clear()
 
     def approval_key(self) -> str:
         """WebSocket 접속키를 발급한다 (캐시하지 않는다)."""
-        self._limiter.acquire()
-        r = self._http.post("/oauth2/Approval", json={"grant_type": "client_credentials",
-                                                      "appkey": self._creds.app_key,
-                                                      "secretkey": self._creds.app_secret})
-        self.calls += 1
+        r = self._post_auth("/oauth2/Approval", {"grant_type": "client_credentials",
+                                                 "appkey": self._creds.app_key,
+                                                 "secretkey": self._creds.app_secret}, "Approval")
         body = _json(r)
         if r.status_code != 200 or not body.get("approval_key"):
             raise KisApiError(r.status_code, str(body.get("error_code") or body.get("msg_cd") or ""),

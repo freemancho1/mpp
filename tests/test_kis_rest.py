@@ -371,3 +371,16 @@ def test_post_business_reject_not_retried(tmp_path: Path) -> None:
     with pytest.raises(KisApiError) as e:
         _client(tmp_path, router).post(ORDER_PATH, "VTTC0012U", {})
     assert not isinstance(e.value, KisOrderUnknownError) and router.count(ORDER_PATH) == 1
+
+
+def test_network_error_during_token_issue_is_kis_api_error(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Name or service not known")
+
+    client = _client(tmp_path, handler)
+    with pytest.raises(KisApiError) as e:
+        client.get(PRICE_PATH, "FHKST01010100", {})
+    assert e.value.code == "network"
+    with pytest.raises(KisApiError) as e2:
+        client.approval_key()
+    assert e2.value.code == "network"
