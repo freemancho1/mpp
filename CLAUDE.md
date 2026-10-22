@@ -49,6 +49,8 @@
   - 일봉 `--snapshot YYYY-MM-DD`: 끊긴 지난 스냅숏을 이어 받는다 (그 뒤 끝난 거래일이 없을 때만, 예: 다음 날 장 전)
   - 같은 APP KEY 로 KIS 를 부르는 다른 프로세스와 동시에 돌리지 않는다 (호출 한도 초당 약 1회를 나눠 쓴다)
 - KIS 모의 주문 시험 (장중 09:00~15:20, 수집기가 호출 중이 아닐 때): `conda run -n ai_dev python scripts/paper_order_test.py`
+  - 2026-10-22 결정: 학습 데이터 수집과 모델 학습이 끝날 때까지 모의투자는 하지 않는다
+- 단계별 확인 노트북: `notebooks/stages/` (1 수집 → 2 학습 → 3-1 진입 → 3-2 청산 → 3-3 거래 검증 → 4 통계). 사용자는 이것을 보며 `~/projects/mppx` 에 직접 타이핑한다 (`notebooks/stages/README.md`)
 
 ---
 
