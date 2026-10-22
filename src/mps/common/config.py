@@ -109,10 +109,10 @@ class Market:
 
 def parse_hhmm(value: str, name: str = "time") -> dt.time:
     """'HH:MM' 문자열을 time 으로 바꾼다. 형식이 틀리면 ConfigError."""
-    hh, sep, mm = str(value).partition(":")
-    if not (sep and hh.isdigit() and mm.isdigit() and 0 <= int(hh) < 24 and 0 <= int(mm) < 60):
+    hours, separator, minutes = str(value).partition(":")
+    if not (separator and hours.isdigit() and minutes.isdigit() and 0 <= int(hours) < 24 and 0 <= int(minutes) < 60):
         raise ConfigError(f"{name} 은 'HH:MM' 형식이어야 합니다: {value}")
-    return dt.time(int(hh), int(mm))
+    return dt.time(int(hours), int(minutes))
 
 
 def read_config(name: str, config_dir: Path | None = None) -> dict[str, Any]:
@@ -125,8 +125,9 @@ def _read_yaml(name: str, config_dir: Path | None) -> dict[str, Any]:
     path = (config_dir or DEFAULT_CONFIG_DIR) / name
     if not path.is_file():
         raise ConfigError(f"설정 파일이 없습니다: {path}")
-    with path.open(encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+    with path.open(encoding="utf-8") as file:
+        # safe_load: YAML 안의 임의 파이썬 객체 생성을 막는다
+        data = yaml.safe_load(file)
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -143,20 +144,24 @@ def load_paths(config_dir: Path | None = None, dataset: str = REAL, variant: str
     하위 폴더는 데이터셋 기준 폴더(paths.yaml datasets) 아래에 놓인다. 폴더를 만들지는 않는다.
     """
     data = _read_yaml("paths.yaml", config_dir)
+    # 데이터 루트: 환경변수가 있으면 그것을 먼저 쓴다 (테스트·mppx 처럼 다른 루트를 쓸 때)
     root_str = os.environ.get(DATA_ROOT_ENV) or data.get("data_root")
     if not root_str:
         raise ConfigError("data_root 가 정해지지 않았습니다 (MPP_DATA_ROOT 또는 paths.yaml)")
     data_root = Path(root_str).expanduser().resolve()
 
+    # 데이터셋 기준 폴더: real 은 루트 그대로, synthetic 은 루트/synthetic (실데이터와 섞이지 않게)
     datasets = data.get("datasets") or {REAL: ""}
     if dataset not in datasets:
         raise ConfigError(f"알 수 없는 데이터셋입니다: {dataset!r} (가능: {sorted(datasets)})")
-    rel = str(datasets[dataset] or "")
-    if dataset != REAL and not rel:
+    relative_dir = str(datasets[dataset] or "")
+    if dataset != REAL and not relative_dir:
         raise ConfigError(f"{dataset} 데이터셋은 실제 데이터와 다른 폴더여야 합니다")
-    if Path(rel).is_absolute() or ".." in Path(rel).parts:
-        raise ConfigError(f"데이터셋 경로는 데이터 루트 아래 상대 경로여야 합니다: {rel!r}")
-    base = data_root / rel if rel else data_root
+    # 루트 밖으로 나가는 경로(절대 경로, ..)는 막는다
+    if Path(relative_dir).is_absolute() or ".." in Path(relative_dir).parts:
+        raise ConfigError(f"데이터셋 경로는 데이터 루트 아래 상대 경로여야 합니다: {relative_dir!r}")
+    base = data_root / relative_dir if relative_dir else data_root
+    # variant: 가상 데이터 실행마다 따로 쓰는 하위 폴더 (예: synthetic/swing-s7)
     if variant is not None:
         if dataset == REAL:
             raise ConfigError("real 데이터셋에는 variant 를 쓸 수 없습니다")
@@ -164,6 +169,7 @@ def load_paths(config_dir: Path | None = None, dataset: str = REAL, variant: str
             raise ConfigError(f"variant 이름이 잘못되었습니다: {variant!r}")
         base = base / variant
 
+    # 하위 폴더 이름(raw_minute 등) → 절대 경로. 폴더를 만들지는 않는다
     subdirs = {key: base / sub for key, sub in (data.get("subdirs") or {}).items()}
     return Paths(data_root=data_root, subdirs=subdirs, dataset=dataset, base=base)
 
@@ -198,7 +204,7 @@ def load_symbols(config_dir: Path | None = None, enabled_only: bool = True) -> l
             )
         )
 
-    enabled = [s for s in symbols if s.enabled]
+    enabled = [symbol for symbol in symbols if symbol.enabled]
     if len(enabled) > max_symbols:
         raise ConfigError(f"활성 종목 수 {len(enabled)} 가 max_symbols {max_symbols} 를 넘습니다")
     return enabled if enabled_only else symbols
@@ -219,8 +225,8 @@ def load_costs(config_dir: Path | None = None) -> Costs:
             slippage_ticks=int(data["slippage_ticks"]),
             price_limit_rate=float(data["price_limit_rate"]),
             tick_size_table=tuple(
-                TickBand(below=None if b["below"] is None else int(b["below"]), tick=int(b["tick"]))
-                for b in data["tick_size_table"]
+                TickBand(below=None if band["below"] is None else int(band["below"]), tick=int(band["tick"]))
+                for band in data["tick_size_table"]
             ),
             max_participation_rate=float(data["max_participation_rate"]),
         )
@@ -239,10 +245,11 @@ def load_costs(config_dir: Path | None = None) -> Costs:
     table = costs.tick_size_table
     if not table or table[-1].below is not None:
         raise ConfigError("tick_size_table 의 마지막 구간은 below: null 이어야 합니다")
-    bounds = [b.below for b in table[:-1]]
-    if any(b is None for b in bounds) or bounds != sorted(set(bounds)):  # type: ignore[type-var]
+    # 구간 상한은 중복 없이 오름차순이어야 tick_size 가 "처음 맞는 구간"을 바르게 찾는다
+    bounds = [band.below for band in table[:-1]]
+    if any(bound is None for bound in bounds) or bounds != sorted(set(bounds)):  # type: ignore[type-var]
         raise ConfigError("tick_size_table 의 below 는 중복 없이 오름차순이어야 합니다")
-    if any(b.tick <= 0 for b in table):
+    if any(band.tick <= 0 for band in table):
         raise ConfigError("tick_size_table 의 tick 은 양수여야 합니다")
     return costs
 
@@ -301,6 +308,7 @@ def load_trading_mode(config_dir: Path | None = None) -> str:
     알 수 없는 값이면 실전으로 해석하지 않고 ConfigError를 낸다.
     """
     data = _read_yaml("trading_mode.yaml", config_dir)
+    # 항목이 없으면 모의. 실전은 사람이 이 파일에 live 라고 직접 써야만 켜진다 (CLAUDE.md 7절)
     mode = data.get("mode", PAPER)
     if not isinstance(mode, str) or mode.strip().lower() not in _TRADING_MODES:
         raise ConfigError(f"mode 는 'paper' 또는 'live' 여야 합니다: {mode!r}")
@@ -321,20 +329,21 @@ def load_market(config_dir: Path | None = None) -> Market:
     """
     data = _read_yaml("market.yaml", config_dir)
     try:
-        open_ = parse_hhmm(data["session_open"], "session_open")
-        auction = parse_hhmm(data["closing_auction_start"], "closing_auction_start")
-        close = parse_hhmm(data["session_close"], "session_close")
+        session_open = parse_hhmm(data["session_open"], "session_open")
+        auction_start = parse_hhmm(data["closing_auction_start"], "closing_auction_start")
+        session_close = parse_hhmm(data["session_close"], "session_close")
     except KeyError as e:
         raise ConfigError(f"market.yaml 에 필수 항목이 없습니다: {e}") from e
-    if not open_ < auction <= close:
+    if not session_open < auction_start <= session_close:
         raise ConfigError("session_open < closing_auction_start <= session_close 이어야 합니다")
     holidays: set[dt.date] = set()
-    for h in data.get("holidays") or []:
+    for holiday in data.get("holidays") or []:
         try:
-            holidays.add(h if isinstance(h, dt.date) else dt.date.fromisoformat(str(h)))
+            # YAML 은 2026-01-01 을 date 로 바로 읽기도 하고 문자열로 두기도 해서 둘 다 받는다
+            holidays.add(holiday if isinstance(holiday, dt.date) else dt.date.fromisoformat(str(holiday)))
         except ValueError as e:
-            raise ConfigError(f"휴장일 형식이 잘못되었습니다: {h!r}") from e
-    return Market(open_, auction, close, frozenset(holidays))
+            raise ConfigError(f"휴장일 형식이 잘못되었습니다: {holiday!r}") from e
+    return Market(session_open, auction_start, session_close, frozenset(holidays))
 
 
 @dataclass(frozen=True)
@@ -408,64 +417,69 @@ def load_strategy(config_dir: Path | None = None) -> Strategy:
     """
     data = _read_yaml("strategy.yaml", config_dir)
     try:
-        f, s, ex, en = data["features"], data["setups"], data["exits"], data["entry"]
+        # strategy.yaml 의 네 절: 피처 창, 셋업(진입 후보), 청산 규칙, 진입 승인 기준
+        features_cfg, setups_cfg, exits_cfg, entry_cfg = (data["features"], data["setups"], data["exits"],
+                                                          data["entry"])
         strategy = Strategy(
             features=FeatureParams(
-                atr_window=int(f["atr_window"]),
-                opening_range_minutes=int(f["opening_range_minutes"]),
-                return_windows=tuple(int(x) for x in f["return_windows"]),
-                flow_windows=tuple(int(x) for x in f["flow_windows"]),
-                book_window=int(f["book_window"]),
-                vol_window=int(f["vol_window"]),
-                rel_volume_window=int(f["rel_volume_window"]),
-                daily_atr_window=int(f["daily_atr_window"]),
-                daily_ma_window=int(f["daily_ma_window"]),
+                atr_window=int(features_cfg["atr_window"]),
+                opening_range_minutes=int(features_cfg["opening_range_minutes"]),
+                return_windows=tuple(int(window) for window in features_cfg["return_windows"]),
+                flow_windows=tuple(int(window) for window in features_cfg["flow_windows"]),
+                book_window=int(features_cfg["book_window"]),
+                vol_window=int(features_cfg["vol_window"]),
+                rel_volume_window=int(features_cfg["rel_volume_window"]),
+                daily_atr_window=int(features_cfg["daily_atr_window"]),
+                daily_ma_window=int(features_cfg["daily_ma_window"]),
             ),
             setups=SetupParams(
-                entry_start=parse_hhmm(s["entry_start"], "entry_start"),
-                entry_end=parse_hhmm(s["entry_end"], "entry_end"),
-                cooldown_minutes=int(s["cooldown_minutes"]),
-                orb=dict(s["orb"]),
-                vwap_pullback=dict(s["vwap_pullback"]),
-                flow_surge=dict(s["flow_surge"]),
+                entry_start=parse_hhmm(setups_cfg["entry_start"], "entry_start"),
+                entry_end=parse_hhmm(setups_cfg["entry_end"], "entry_end"),
+                cooldown_minutes=int(setups_cfg["cooldown_minutes"]),
+                orb=dict(setups_cfg["orb"]),
+                vwap_pullback=dict(setups_cfg["vwap_pullback"]),
+                flow_surge=dict(setups_cfg["flow_surge"]),
             ),
             exits=ExitParams(
-                hard_stop_atr=float(ex["hard_stop_atr"]),
-                trail_atr=float(ex["trail_atr"]),
-                trail_min_pct=float(ex["trail_min_pct"]),
-                trail_max_pct=float(ex["trail_max_pct"]),
-                breakeven_trigger_atr=float(ex["breakeven_trigger_atr"]),
-                tighten_trigger_atr=float(ex["tighten_trigger_atr"]),
-                tighten_trail_atr=float(ex["tighten_trail_atr"]),
-                target_atr=float(ex["target_atr"]),
-                trend_exit=bool(ex["trend_exit"]),
+                hard_stop_atr=float(exits_cfg["hard_stop_atr"]),
+                trail_atr=float(exits_cfg["trail_atr"]),
+                trail_min_pct=float(exits_cfg["trail_min_pct"]),
+                trail_max_pct=float(exits_cfg["trail_max_pct"]),
+                breakeven_trigger_atr=float(exits_cfg["breakeven_trigger_atr"]),
+                tighten_trigger_atr=float(exits_cfg["tighten_trigger_atr"]),
+                tighten_trail_atr=float(exits_cfg["tighten_trail_atr"]),
+                target_atr=float(exits_cfg["target_atr"]),
+                trend_exit=bool(exits_cfg["trend_exit"]),
             ),
             entry=EntryParams(
-                min_expected_return=float(en["min_expected_return"]),
-                min_win_prob=float(en["min_win_prob"]),
-                min_win_return=float(en["min_win_return"]),
+                min_expected_return=float(entry_cfg["min_expected_return"]),
+                min_win_prob=float(entry_cfg["min_win_prob"]),
+                min_win_return=float(entry_cfg["min_win_return"]),
             ),
         )
     except KeyError as e:
         raise ConfigError(f"strategy.yaml 에 필수 항목이 없습니다: {e}") from e
 
-    fp = strategy.features
-    windows = [fp.atr_window, fp.opening_range_minutes, fp.book_window, fp.vol_window, fp.rel_volume_window,
-               fp.daily_atr_window, fp.daily_ma_window, *fp.return_windows, *fp.flow_windows]
-    if any(w <= 0 for w in windows):
+    # 값 검증: 창 길이·시각 순서·청산 규칙 범위 (잘못된 설정으로 조용히 이상하게 도는 것을 막는다)
+    feature_params = strategy.features
+    windows = [feature_params.atr_window, feature_params.opening_range_minutes, feature_params.book_window,
+               feature_params.vol_window, feature_params.rel_volume_window, feature_params.daily_atr_window,
+               feature_params.daily_ma_window, *feature_params.return_windows, *feature_params.flow_windows]
+    if any(window <= 0 for window in windows):
         raise ConfigError("피처 창 길이는 양수여야 합니다")
     if strategy.entry.min_win_return < 0:
         raise ConfigError("min_win_return 은 0 이상이어야 합니다")
     if not strategy.setups.entry_start < strategy.setups.entry_end:
         raise ConfigError("entry_start 는 entry_end 보다 앞서야 합니다")
-    ep = strategy.exits
-    if ep.hard_stop_atr <= 0:
+    exit_params = strategy.exits
+    if exit_params.hard_stop_atr <= 0:
         raise ConfigError("hard_stop_atr 는 양수여야 합니다 (초기 손절은 항상 있어야 한다)")
-    if min(ep.trail_atr, ep.breakeven_trigger_atr, ep.tighten_trigger_atr, ep.tighten_trail_atr, ep.target_atr) < 0:
+    if min(exit_params.trail_atr, exit_params.breakeven_trigger_atr, exit_params.tighten_trigger_atr,
+           exit_params.tighten_trail_atr, exit_params.target_atr) < 0:
         raise ConfigError("청산 규칙 값은 0 이상이어야 합니다")
-    if not 0 < ep.trail_min_pct <= ep.trail_max_pct < 1:
+    if not 0 < exit_params.trail_min_pct <= exit_params.trail_max_pct < 1:
         raise ConfigError("0 < trail_min_pct ≤ trail_max_pct < 1 이어야 합니다")
-    if ep.tighten_trigger_atr > 0 and ep.tighten_trail_atr > ep.trail_atr:
+    if exit_params.tighten_trigger_atr > 0 and exit_params.tighten_trail_atr > exit_params.trail_atr:
         raise ConfigError("tighten_trail_atr 는 trail_atr 이하여야 합니다 (조임은 폭을 줄이기만 한다)")
     return strategy
 
@@ -496,19 +510,21 @@ def load_model_config(config_dir: Path | None = None) -> tuple[ModelSpec, WalkFo
     """model.yaml 을 읽는다. 검증: 분할 길이 양수, embargo ≥ 0, 0 ≤ 하위 분위수 < 상위 분위수 ≤ 1."""
     data = _read_yaml("model.yaml", config_dir)
     try:
-        m, w = data["model"], data["walk_forward"]
-        q = tuple(float(x) for x in m["clip_quantiles"])
-        spec = ModelSpec(type=str(m["type"]), params=dict(m["params"]), random_state=int(m["random_state"]),
-                         clip_quantiles=(q[0], q[1]))
-        wf = WalkForward(train_days=int(w["train_days"]), test_days=int(w["test_days"]),
-                         step_days=int(w["step_days"]), embargo_days=int(w["embargo_days"]),
-                         expanding=bool(w["expanding"]), min_train_events=int(w["min_train_events"]))
+        model_cfg, split_cfg = data["model"], data["walk_forward"]
+        quantiles = tuple(float(value) for value in model_cfg["clip_quantiles"])
+        spec = ModelSpec(type=str(model_cfg["type"]), params=dict(model_cfg["params"]),
+                         random_state=int(model_cfg["random_state"]), clip_quantiles=(quantiles[0], quantiles[1]))
+        walk_forward = WalkForward(train_days=int(split_cfg["train_days"]), test_days=int(split_cfg["test_days"]),
+                                   step_days=int(split_cfg["step_days"]), embargo_days=int(split_cfg["embargo_days"]),
+                                   expanding=bool(split_cfg["expanding"]),
+                                   min_train_events=int(split_cfg["min_train_events"]))
     except (KeyError, IndexError) as e:
         raise ConfigError(f"model.yaml 에 필수 항목이 없습니다: {e}") from e
     if spec.type != "hgb":
         raise ConfigError(f"지원하지 않는 모델 종류입니다: {spec.type}")
     if not 0 <= spec.clip_quantiles[0] < spec.clip_quantiles[1] <= 1:
         raise ConfigError("clip_quantiles 는 0 ≤ 하위 < 상위 ≤ 1 이어야 합니다")
-    if min(wf.train_days, wf.test_days, wf.step_days) <= 0 or wf.embargo_days < 0:
+    if (min(walk_forward.train_days, walk_forward.test_days, walk_forward.step_days) <= 0
+            or walk_forward.embargo_days < 0):
         raise ConfigError("walk_forward 길이는 양수, embargo_days 는 0 이상이어야 합니다")
-    return spec, wf
+    return spec, walk_forward

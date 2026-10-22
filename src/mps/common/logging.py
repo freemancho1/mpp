@@ -15,8 +15,9 @@ class KstFormatter(logging.Formatter):
     """asctime 을 KST ISO 형식(+09:00)으로 찍는 포매터."""
 
     def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:  # noqa: N802
-        t = from_epoch_ns(int(record.created * 1_000_000_000)).astimezone(KST)
-        return t.strftime(datefmt) if datefmt else t.isoformat(timespec="milliseconds")
+        # record.created 는 epoch 초(실수). KST aware 시각으로 바꿔 +09:00 이 찍히게 한다
+        created = from_epoch_ns(int(record.created * 1_000_000_000)).astimezone(KST)
+        return created.strftime(datefmt) if datefmt else created.isoformat(timespec="milliseconds")
 
 
 def setup_logging(name: str, log_dir: Path | None = None, level: int = logging.INFO) -> logging.Logger:
@@ -29,7 +30,8 @@ def setup_logging(name: str, log_dir: Path | None = None, level: int = logging.I
     root = logging.getLogger()
     root.setLevel(level)
     formatter = KstFormatter(_FORMAT)
-    if not any(getattr(h, "_mps", False) for h in root.handlers):
+    # 콘솔 핸들러는 하나만 (노트북에서 여러 번 불러도 같은 줄이 두 번 찍히지 않게 표시를 달아 둔다)
+    if not any(getattr(handler, "_mps", False) for handler in root.handlers):
         console = logging.StreamHandler(sys.stderr)
         console.setFormatter(formatter)
         console._mps = True  # type: ignore[attr-defined]
@@ -37,8 +39,9 @@ def setup_logging(name: str, log_dir: Path | None = None, level: int = logging.I
     if log_dir is not None:
         log_dir.mkdir(parents=True, exist_ok=True)
         path = (log_dir / f"{name}.log").resolve()
-        if not any(getattr(h, "baseFilename", None) == str(path) for h in root.handlers):
-            fh = logging.FileHandler(path, encoding="utf-8")
-            fh.setFormatter(formatter)
-            root.addHandler(fh)
+        # 같은 파일에 대한 핸들러가 이미 있으면 다시 붙이지 않는다
+        if not any(getattr(handler, "baseFilename", None) == str(path) for handler in root.handlers):
+            file_handler = logging.FileHandler(path, encoding="utf-8")
+            file_handler.setFormatter(formatter)
+            root.addHandler(file_handler)
     return logging.getLogger(name)

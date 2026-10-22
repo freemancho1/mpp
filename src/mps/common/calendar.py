@@ -23,11 +23,13 @@ class TradingCalendar:
 
     def __init__(self, market: Market, force_close_time: str | None) -> None:
         self.market = market
+        # 강제 청산 벽시계 시각 (KST). None 이면 장 마감에 강제로 팔지 않는다
         self.force_close_wall: dt.time | None = None
         if force_close_time is not None:
             self.force_close_wall = parse_hhmm(force_close_time, "force_close_time")
             if not market.session_open < self.force_close_wall <= market.session_close:
                 raise ValueError("force_close_time 은 장 시작 이후, 장 종료 이전이어야 합니다")
+        # 강제 청산을 하는 날에는 그 시각 이후 새로 사면 바로 팔아야 하므로, 진입 마감 = 강제 청산 시각
         self.entry_cutoff_wall: dt.time = self.force_close_wall or market.closing_auction_start
 
     @classmethod
@@ -48,6 +50,7 @@ class TradingCalendar:
         return list(self._iter_trading_days(start, end))
 
     def _iter_trading_days(self, start: dt.date, end: dt.date) -> Iterator[dt.date]:
+        # 달력 날짜를 하루씩 넘기며 주말·휴장일을 거른다 (기간이 길지 않아 단순 반복으로 충분)
         day = start
         while day <= end:
             if self.is_trading_day(day):
@@ -56,17 +59,17 @@ class TradingCalendar:
 
     def next_trading_day(self, day: dt.date) -> dt.date:
         """day 다음(day 미포함) 거래일."""
-        nxt = day + dt.timedelta(days=1)
-        while not self.is_trading_day(nxt):
-            nxt += dt.timedelta(days=1)
-        return nxt
+        candidate = day + dt.timedelta(days=1)
+        while not self.is_trading_day(candidate):
+            candidate += dt.timedelta(days=1)
+        return candidate
 
     def previous_trading_day(self, day: dt.date) -> dt.date:
         """day 이전(day 미포함) 거래일."""
-        prv = day - dt.timedelta(days=1)
-        while not self.is_trading_day(prv):
-            prv -= dt.timedelta(days=1)
-        return prv
+        candidate = day - dt.timedelta(days=1)
+        while not self.is_trading_day(candidate):
+            candidate -= dt.timedelta(days=1)
+        return candidate
 
     # ----- 당일 주요 시각 (KST aware) -----
 
@@ -91,12 +94,13 @@ class TradingCalendar:
 
     def is_continuous_session(self, when: dt.datetime) -> bool:
         """접속매매 구간(장 시작 이상, 종가 동시호가 시작 미만)이면 True."""
-        t = to_kst(when)
-        if not self.is_trading_day(t.date()):
+        local = to_kst(when)
+        if not self.is_trading_day(local.date()):
             return False
-        return self.session_open(t.date()) <= t < self.closing_auction_start(t.date())
+        # 09:00:00 은 포함, 15:20:00 은 제외 (15:20 부터는 종가 동시호가라 즉시 체결되지 않는다)
+        return self.session_open(local.date()) <= local < self.closing_auction_start(local.date())
 
     def is_before_entry_cutoff(self, when: dt.datetime) -> bool:
         """거래일 접속매매 구간이면서 신규 진입 마감 시각 이전이면 True (신규 진입 가능 여부의 바탕)."""
-        t = to_kst(when)
-        return self.is_continuous_session(t) and t < self.entry_cutoff_at(t.date())
+        local = to_kst(when)
+        return self.is_continuous_session(local) and local < self.entry_cutoff_at(local.date())
