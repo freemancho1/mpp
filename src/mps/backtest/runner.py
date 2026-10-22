@@ -35,40 +35,47 @@ def run_backtest_for_version(
     strategy = load_strategy(config_dir)
     costs = load_costs(config_dir)
     limits = load_risk_limits(config_dir)
-    symbols = [s.code for s in load_symbols(config_dir)]
+    symbols = [symbol.code for symbol in load_symbols(config_dir)]
     run_id = run_id or f"{version}-{new_version()}"
 
     features = pd.read_parquet(paths["features"] / version / "features.parquet")
     oos = pd.read_parquet(paths["models"] / version / "oos_predictions.parquet")
     out_dir = paths["backtests"] / run_id
     out_dir.mkdir(parents=True, exist_ok=False)
-    kill = out_dir / "NO_KILL_SWITCH_IN_BACKTEST"  # 존재하지 않는 경로: 백테스트에는 긴급 정지가 없다
+    no_kill_switch = out_dir / "NO_KILL_SWITCH_IN_BACKTEST"  # 존재하지 않는 경로: 백테스트에는 긴급 정지가 없다
 
     results: dict[str, object] = {"run_id": run_id, "path": str(out_dir)}
+    # meta: 모델이 승인한 후보만 / baseline: 모든 셋업 후보 승인 (모델이 무엇을 더했는지 비교)
     for name in ("meta", "baseline"):
-        trades_all, days_all, unreal_all = [], [], []
-        for s in symbols:
-            fs = features[features["symbol"] == s]
-            daily = pd.read_parquet(paths["bars"] / s / "daily.parquet")
-            cands = oos[oos["symbol"] == s].copy()
+        all_trades, all_days, all_unrealized = [], [], []
+        for symbol in symbols:
+            symbol_features = features[features["symbol"] == symbol]
+            daily = pd.read_parquet(paths["bars"] / symbol / "daily.parquet")
+            candidates = oos[oos["symbol"] == symbol].copy()
             # 이벤트 row 는 전체 피처 기준 위치다. 종목별 피처 안의 위치로 바꾼다
-            pos = {orig: i for i, orig in enumerate(fs.index)}
-            cands["row"] = cands["row"].map(pos).astype(int)
+            position_in_symbol = {original: index for index, original in enumerate(symbol_features.index)}
+            candidates["row"] = candidates["row"].map(position_in_symbol).astype(int)
             if name == "baseline":
-                cands["p_win"], cands["exp_ret"] = 1.0, 1.0
+                # 모든 후보가 기준을 넘도록 만든다 (리스크 한도·수량 규칙은 그대로 적용된다)
+                candidates["p_win"], candidates["exp_ret"] = 1.0, 1.0
             # 검증 구간은 연속이므로 첫·마지막 표본 외 날짜 사이의 모든 거래일을 시뮬레이션한다 (후보 없는 날 포함)
-            fdays = pd.to_datetime(fs["day"]).drop_duplicates()
-            cdays = pd.to_datetime(cands["day"])
-            days = sorted(fdays[(fdays >= cdays.min()) & (fdays <= cdays.max())]) if len(cdays) else []
-            res = run_backtest(fs, cands, daily, strategy, costs, limits, calendar, kill, days=list(days))
-            trades_all.append(res.trades)
-            days_all.extend(res.days)
-            unreal_all.append(res.unrealized)
-        trades = pd.concat(trades_all, ignore_index=True)
+            feature_days = pd.to_datetime(symbol_features["day"]).drop_duplicates()
+            candidate_days = pd.to_datetime(candidates["day"])
+            days = (sorted(feature_days[(feature_days >= candidate_days.min())
+                                        & (feature_days <= candidate_days.max())])
+                    if len(candidate_days) else [])
+            result = run_backtest(symbol_features, candidates, daily, strategy, costs, limits, calendar,
+                                  no_kill_switch, days=list(days))
+            all_trades.append(result.trades)
+            all_days.extend(result.days)
+            all_unrealized.append(result.unrealized)
+        trades = pd.concat(all_trades, ignore_index=True)
         trades.to_parquet(out_dir / f"trades_{name}.parquet", index=False)
-        unreal = pd.concat(unreal_all).groupby(level=0).sum() if unreal_all else None
-        results[name] = summarize(trades, sorted(set(days_all)), limits.trading_capital, n_configs_tested, unreal)
+        # 종목별 평가손익을 날짜별로 더한다 (여러 종목을 하나의 계좌로 본다)
+        unrealized = pd.concat(all_unrealized).groupby(level=0).sum() if all_unrealized else None
+        results[name] = summarize(trades, sorted(set(all_days)), limits.trading_capital, n_configs_tested,
+                                  unrealized)
 
-    with (out_dir / "summary.json").open("x", encoding="utf-8") as f:
-        json.dump(results, f, ensure_ascii=False, indent=1, default=str)
+    with (out_dir / "summary.json").open("x", encoding="utf-8") as file:
+        json.dump(results, file, ensure_ascii=False, indent=1, default=str)
     return results

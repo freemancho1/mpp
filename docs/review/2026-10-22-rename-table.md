@@ -61,3 +61,8 @@
 - `s, c, mark → symbol, carried, realized_mark`, `q → query`, `out → carry`, `sym → symbol`, `e, k → entry_info, key` (`execution/ledger.py`)
 - `f → rows`, `ex → exit_params`, `cutoff → cutoff_idx`, `prev_close → prev_close_by_day`, `cand_by_row → candidates_by_row`, `day_col, o_col, h_col, l_col, c_col, bar_col, ts_col → day_column, open_column, …, end_ts_column`, `d_atr, d_ma, d_prev → daily_atr_column, daily_ma_column, prev_close_column`, `sim_days → simulated_days`, `unreal → unrealized`, `entry_set → entry_day_set`, `pos → position`, `j → row_number`, `exit_px → exit_price`, `rt → trip`, `pc → prev_close`, `lower, upper → lower_limit, upper_limit`, `r0 → first_row`, `o, h, lo, c, b → open_price, high_price, low_price, close_price, bar_number`, `cands → row_candidates`, `pick → picked`, `dec → decision`, `cr → candidate`, `e → entry_row`, `atr_d → daily_atr`, `e_open → entry_open`, `plan_new → new_plan`, `vol_cap → volume_cap` (`backtest/simulator.py`)
 - `k, v, s, out → key, item, secret, fixture_path` (`scripts/paper_order_test.py`)
+
+##### 4. 거래 내역 통계
+
+- `idx → day_index`, `s → pnl_by_exit_day`, `pnl → realized_by_day`, `ur → unrealized_by_day`, `peak → running_peak`, `mdd → max_drawdown`, `rets → daily_returns`, `sd → daily_std`, `n → n_trades`, `wins → is_win`, `gp, gl → gross_profit, gross_loss` (`backtest/metrics.py`)
+- `kill → no_kill_switch`, `trades_all, days_all, unreal_all → all_trades, all_days, all_unrealized`, `fs → symbol_features`, `cands → candidates`, `pos → position_in_symbol`, `fdays, cdays → feature_days, candidate_days`, `res → result`, `unreal → unrealized` (`backtest/runner.py`), `out → results` (`scripts/backtest.py`)
