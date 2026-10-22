@@ -15,9 +15,9 @@ import sys
 
 import _bootstrap  # noqa: F401
 
-from mps.collect import kis_master as kmst
+from mps.collect import kis_master
 from mps.collect import storage
-from mps.collect import universe as uv
+from mps.collect import universe
 from mps.common.config import load_paths
 from mps.common.logging import setup_logging
 
@@ -30,30 +30,36 @@ def main() -> None:
     paths = load_paths()
     log = setup_logging("build_universe", paths["logs"])
 
-    snaps = storage.list_dates(paths["raw_daily"])
-    if not snaps:
+    # 1) 일봉 스냅숏 고르기 (기본: 가장 최근에 받은 것)
+    snapshots = storage.list_dates(paths["raw_daily"])
+    if not snapshots:
         sys.exit("일봉 스냅숏이 없습니다 (collect_daily.py 먼저)")
-    snap = args.snapshot or snaps[-1]
-    daily = storage.read_date(paths["raw_daily"], snap)
-    listing_days = [d for d in (dt.date.fromisoformat(p.parent.name)
-                                for p in paths["raw_listing"].glob("*/" + kmst.KOSPI_ZIP_NAME)) if d <= snap]
+    snapshot = args.snapshot or snapshots[-1]
+    daily = storage.read_date(paths["raw_daily"], snapshot)
+    # 2) 그 스냅숏 이전에 받은 종목 마스터 중 가장 최근 것 (우선주 판별용)
+    listing_days = [day for day in (dt.date.fromisoformat(path.parent.name)
+                                    for path in paths["raw_listing"].glob("*/" + kis_master.KOSPI_ZIP_NAME))
+                    if day <= snapshot]
     if not listing_days:
         sys.exit("종목 마스터가 없습니다")
-    master = kmst.load_kospi_master(kmst.master_path(paths["raw_listing"], max(listing_days)))
+    master = kis_master.load_kospi_master(kis_master.master_path(paths["raw_listing"], max(listing_days)))
     preferred = set(master.loc[master["is_preferred"], "code"])
 
-    settings = uv.load_universe_settings()
-    days = uv.trading_days_from_daily(daily)
-    months = uv.month_first_days(days, args.start, snap)
-    u = uv.monthly_universe(daily, months, settings, preferred)
-    union = uv.union_symbols(u, settings.extra_minute_symbols)
-    out = paths["universe"] / snap.isoformat()
-    out.mkdir(parents=True, exist_ok=True)
-    u.to_csv(out / "monthly.csv", index=False)
-    (out / "union.txt").write_text("\n".join(union) + "\n", encoding="utf-8")
+    # 3) 매월 첫 거래일마다 그 전날까지의 일봉으로 거래대금 상위 종목군을 고른다
+    settings = universe.load_universe_settings()
+    trading_days = universe.trading_days_from_daily(daily)
+    months = universe.month_first_days(trading_days, args.start, snapshot)
+    monthly = universe.monthly_universe(daily, months, settings, preferred)
+    # 4) 분봉 수집 대상 = 기간 중 한 번이라도 종목군에 든 종목 (+ 시장 맥락 종목)
+    union = universe.union_symbols(monthly, settings.extra_minute_symbols)
+    # 결과는 raw 가 아니라 파생 데이터라 같은 스냅숏으로 다시 만들면 갱신된다
+    out_dir = paths["universe"] / snapshot.isoformat()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    monthly.to_csv(out_dir / "monthly.csv", index=False)
+    (out_dir / "union.txt").write_text("\n".join(union) + "\n", encoding="utf-8")
     log.info("일봉 %d종목, 달 %d개 (%s~%s), 월별 %d종목, 합집합 %d종목 → %s", daily["symbol"].nunique(),
              len(months), months[0] if months else "-", months[-1] if months else "-", settings.top_n,
-             len(union), out)
+             len(union), out_dir)
 
 
 if __name__ == "__main__":

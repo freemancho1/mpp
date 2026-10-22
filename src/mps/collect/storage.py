@@ -1,6 +1,10 @@
 """raw 데이터 추가 전용(append-only) Parquet 저장소.
 
-레이아웃: <base_dir>/<symbol>/<YYYY-MM-DD>/part-<NNNNN>.parquet
+두 가지 레이아웃
+- 종목·일자: <base_dir>/<symbol>/<YYYY-MM-DD>/part-<NNNNN>.parquet (실시간 체결·호가, 가상 데이터)
+- 날짜: <base_dir>/<YYYY-MM-DD>/part-<NNNNN>.parquet, part 하나에 여러 종목 (KIS 분봉·일봉)
+
+규칙
 - 쓰기는 항상 새 part 파일을 만드는 방식이다. 기존 파일은 열어서 고치거나 덮어쓰지 않는다
 - 파일은 임시 파일에 다 쓴 뒤 하드 링크로 최종 이름을 붙인다. 같은 이름이 있으면 실패하고(덮어쓰지 않음),
   쓰는 도중 끊겨도 반쯤 쓴 part 파일이 남지 않는다
@@ -27,15 +31,20 @@ class AppendOnlyError(RuntimeError):
     """기존 파일을 덮어쓰려 할 때 발생한다."""
 
 
+def _parts(folder: Path) -> list[Path]:
+    """폴더 안의 part 파일 목록 (이름 순 = 쓴 순서). 폴더가 없으면 빈 목록."""
+    if not folder.is_dir():
+        return []
+    # 임시 파일(.tmp-…)과 다른 파일(원문 ws-*.txt 등)은 빼고 part-*.parquet 만
+    return sorted(path for path in folder.iterdir()
+                  if path.name.startswith(_PART_PREFIX) and path.suffix == _PART_SUFFIX)
+
+
+# ----- 종목·일자 레이아웃 -----
+
 def day_dir(base_dir: Path, symbol: str, day: dt.date) -> Path:
     """종목·일자 폴더 경로."""
     return base_dir / symbol / day.isoformat()
-
-
-def _parts(folder: Path) -> list[Path]:
-    if not folder.is_dir():
-        return []
-    return sorted(p for p in folder.iterdir() if p.name.startswith(_PART_PREFIX) and p.suffix == _PART_SUFFIX)
 
 
 def append_part(df: pd.DataFrame, base_dir: Path, symbol: str, day: dt.date) -> Path:
@@ -49,26 +58,32 @@ def append_part(df: pd.DataFrame, base_dir: Path, symbol: str, day: dt.date) -> 
 
 
 def _append_to_folder(df: pd.DataFrame, folder: Path) -> Path:
+    """folder 에 다음 번호의 part 파일을 새로 만든다. 두 레이아웃이 함께 쓰는 쓰기 경로."""
     if df.empty:
         raise ValueError("빈 DataFrame 은 저장하지 않습니다")
     folder.mkdir(parents=True, exist_ok=True)
+    # 다음 번호 = 마지막 part 번호 + 1 (없으면 0). 번호가 쓴 순서다
     existing = _parts(folder)
-    seq = int(existing[-1].stem[len(_PART_PREFIX):]) + 1 if existing else 0
-    path = folder / f"{_PART_PREFIX}{seq:05d}{_PART_SUFFIX}"
+    next_number = int(existing[-1].stem[len(_PART_PREFIX):]) + 1 if existing else 0
+    path = folder / f"{_PART_PREFIX}{next_number:05d}{_PART_SUFFIX}"
 
-    buf = io.BytesIO()
-    pq.write_table(pa.Table.from_pandas(df, preserve_index=False), buf)
-    tmp = folder / f"{_TMP_PREFIX}{path.name}.{os.getpid()}"
-    with tmp.open("wb") as f:
-        f.write(buf.getvalue())
-        f.flush()
-        os.fsync(f.fileno())
+    # 메모리에서 parquet 바이트를 먼저 다 만든다 (변환 중 오류로 반쪽 파일이 생기지 않게)
+    buffer = io.BytesIO()
+    pq.write_table(pa.Table.from_pandas(df, preserve_index=False), buffer)
+    # 임시 파일에 쓰고 디스크까지 내린다 (fsync). 이름에 pid 를 넣어 다른 프로세스와 겹치지 않게 한다
+    tmp_path = folder / f"{_TMP_PREFIX}{path.name}.{os.getpid()}"
+    with tmp_path.open("wb") as file:
+        file.write(buffer.getvalue())
+        file.flush()
+        os.fsync(file.fileno())
     try:
-        os.link(tmp, path)
+        # 하드 링크는 대상 이름이 이미 있으면 실패한다 → 절대 덮어쓰지 않는 원자적 "이름 붙이기"
+        os.link(tmp_path, path)
     except FileExistsError as e:
         raise AppendOnlyError(f"이미 있는 파일입니다 (덮어쓰지 않음): {path}") from e
     finally:
-        tmp.unlink()
+        # 임시 이름은 성공·실패와 상관없이 지운다 (최종 파일은 링크로 남아 있다)
+        tmp_path.unlink()
     return path
 
 
@@ -82,8 +97,9 @@ def read_day(base_dir: Path, symbol: str, day: dt.date) -> pd.DataFrame:
     parts = _parts(day_dir(base_dir, symbol, day))
     if not parts:
         return pd.DataFrame()
-    df = pd.concat([pq.read_table(p).to_pandas() for p in parts], ignore_index=True)
-    return df.sort_values("ts", kind="stable").reset_index(drop=True)
+    frames = pd.concat([pq.read_table(path).to_pandas() for path in parts], ignore_index=True)
+    # 같은 ts 끼리는 쓴 순서를 지킨다 (stable). 같은 초에 여러 체결이 있을 수 있다
+    return frames.sort_values("ts", kind="stable").reset_index(drop=True)
 
 
 def list_days(base_dir: Path, symbol: str) -> list[dt.date]:
@@ -92,13 +108,14 @@ def list_days(base_dir: Path, symbol: str) -> list[dt.date]:
     if not folder.is_dir():
         return []
     days = []
-    for p in folder.iterdir():
+    for path in folder.iterdir():
+        # 날짜 이름이 아닌 폴더는 무시한다
         try:
-            d = dt.date.fromisoformat(p.name)
+            day = dt.date.fromisoformat(path.name)
         except ValueError:
             continue
-        if _parts(p):
-            days.append(d)
+        if _parts(path):
+            days.append(day)
     return sorted(days)
 
 
@@ -123,10 +140,11 @@ def date_parts(base_dir: Path, day: dt.date) -> list[Path]:
 
 def date_symbols(base_dir: Path, day: dt.date) -> set[str]:
     """그 날짜 폴더에 저장된 종목 집합 (symbol 컬럼만 읽는다)."""
-    out: set[str] = set()
-    for p in _parts(date_dir(base_dir, day)):
-        out.update(pq.read_table(p, columns=["symbol"]).column("symbol").to_pylist())
-    return out
+    symbols: set[str] = set()
+    for path in _parts(date_dir(base_dir, day)):
+        # 컬럼 하나만 읽어 빠르다 (이어 받기 계획을 세울 때 날짜마다 부른다)
+        symbols.update(pq.read_table(path, columns=["symbol"]).column("symbol").to_pylist())
+    return symbols
 
 
 def read_date(base_dir: Path, day: dt.date, symbols: list[str] | None = None) -> pd.DataFrame:
@@ -134,9 +152,10 @@ def read_date(base_dir: Path, day: dt.date, symbols: list[str] | None = None) ->
     parts = _parts(date_dir(base_dir, day))
     if not parts:
         return pd.DataFrame()
+    # 종목 필터를 parquet 읽기 단계에 넘겨 필요 없는 행은 메모리에 올리지 않는다
     filters = [("symbol", "in", symbols)] if symbols else None
-    df = pd.concat([pq.read_table(p, filters=filters).to_pandas() for p in parts], ignore_index=True)
-    return df.sort_values(["symbol", "ts"], kind="stable").reset_index(drop=True)
+    frames = pd.concat([pq.read_table(path, filters=filters).to_pandas() for path in parts], ignore_index=True)
+    return frames.sort_values(["symbol", "ts"], kind="stable").reset_index(drop=True)
 
 
 def list_dates(base_dir: Path) -> list[dt.date]:
@@ -144,11 +163,12 @@ def list_dates(base_dir: Path) -> list[dt.date]:
     if not base_dir.is_dir():
         return []
     days = []
-    for p in base_dir.iterdir():
+    for path in base_dir.iterdir():
+        # _empty.csv 같은 날짜가 아닌 이름은 건너뛴다
         try:
-            d = dt.date.fromisoformat(p.name)
+            day = dt.date.fromisoformat(path.name)
         except ValueError:
             continue
-        if _parts(p):
-            days.append(d)
+        if _parts(path):
+            days.append(day)
     return sorted(days)

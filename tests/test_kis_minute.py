@@ -11,7 +11,7 @@ import httpx
 import pandas as pd
 import pytest
 
-from mps.collect import kis_minute as km
+from mps.collect import kis_minute
 from mps.collect import storage
 from mps.collect.schema import SchemaError, validate_minutes
 from mps.common.timeutil import KST, from_epoch_ns, kst
@@ -19,7 +19,7 @@ from tests.test_kis_rest import FakeTime, _client, _token_response
 
 FIXTURES = Path(__file__).parent / "fixtures" / "kis"
 DAY = dt.date(2026, 10, 20)
-SETTINGS = km.load_backfill_settings()
+SETTINGS = kis_minute.load_backfill_settings()
 
 
 def _fixture_rows() -> list[dict[str, Any]]:
@@ -49,22 +49,22 @@ class FakeKis:
         if rows is None:  # 휴장일·없는 날: KIS 는 직전 거래일 행을 준다. 여기서는 다른 날짜 행으로 흉내 낸다
             rows = [dict(r, stck_bsop_date="20261016") for r in DAY_ROWS] if ymd == "20261018" else []
         page = sorted((r for r in rows if r["stck_cntg_hour"] <= hour), key=lambda r: r["stck_cntg_hour"],
-                      reverse=True)[:km.MINUTE_PAGE_SIZE]
+                      reverse=True)[:kis_minute.MINUTE_PAGE_SIZE]
         return httpx.Response(200, json={"rt_cd": "0", "msg_cd": "MCA00000", "msg1": "정상처리 되었습니다.",
                                          "output1": {}, "output2": page})
 
     def _daily(self, p: httpx.QueryParams) -> httpx.Response:
         lo, hi = p["FID_INPUT_DATE_1"], p["FID_INPUT_DATE_2"]
-        rows = sorted((d for d in self.daily if lo <= d <= hi), reverse=True)[:km.DAILY_PAGE_SIZE]
+        rows = sorted((d for d in self.daily if lo <= d <= hi), reverse=True)[:kis_minute.DAILY_PAGE_SIZE]
         return httpx.Response(200, json={"rt_cd": "0", "msg_cd": "MCA00000", "msg1": "",
                                          "output2": [{"stck_bsop_date": d} for d in rows]})
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/oauth2/tokenP":
             return _token_response()
-        if request.url.path == km.MINUTE_PATH:
+        if request.url.path == kis_minute.MINUTE_PATH:
             return self._minute(request.url.params)
-        if request.url.path == km.DAILY_PATH:
+        if request.url.path == kis_minute.DAILY_PATH:
             return self._daily(request.url.params)
         raise AssertionError(request.url.path)
 
@@ -72,7 +72,7 @@ class FakeKis:
 # ----- 응답 해석 -----
 
 def test_parse_real_day_has_regular_session_bars() -> None:
-    df = km.parse_minute_rows(DAY_ROWS, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
+    df = kis_minute.parse_minute_rows(DAY_ROWS, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
     assert len(df) == 381
     times = [from_epoch_ns(t).astimezone(KST).time() for t in df["ts"]]
     assert times[0] == dt.time(9, 0) and times[-2] == dt.time(15, 19) and times[-1] == dt.time(15, 30)
@@ -84,18 +84,18 @@ def test_parse_real_day_has_regular_session_bars() -> None:
 def test_parse_drops_other_dates_and_outside_session() -> None:
     other = dict(DAY_ROWS[0], stck_bsop_date="20261019", stck_cntg_hour="195900")
     late = dict(DAY_ROWS[0], stck_cntg_hour="180000")
-    df = km.parse_minute_rows([*DAY_ROWS, other, late, DAY_ROWS[0]], "005930", DAY,
+    df = kis_minute.parse_minute_rows([*DAY_ROWS, other, late, DAY_ROWS[0]], "005930", DAY,
                               SETTINGS.session_start, SETTINGS.session_end)
     assert len(df) == 381  # 다른 날짜·장후·중복 행은 빠진다
 
 
 def test_parse_empty() -> None:
-    df = km.parse_minute_rows([], "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
+    df = kis_minute.parse_minute_rows([], "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
     assert df.empty and list(df.columns) == list(validate_minutes(df).columns)
 
 
 def test_validate_minutes_rejects_bad_bars() -> None:
-    df = km.parse_minute_rows(DAY_ROWS, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
+    df = kis_minute.parse_minute_rows(DAY_ROWS, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
     bad = df.copy()
     bad.loc[0, "high"] = bad.loc[0, "low"] - 1
     with pytest.raises(SchemaError):
@@ -110,16 +110,16 @@ def test_validate_minutes_rejects_bad_bars() -> None:
 def test_fetch_day_pages_backward_in_four_calls(tmp_path: Path) -> None:
     fake = FakeKis()
     client = _client(tmp_path, fake)
-    df = km.fetch_minute_day(client, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
+    df = kis_minute.fetch_minute_day(client, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
     assert len(df) == 381
     assert [h for _, _, h in fake.minute_calls] == ["153000", "132000", "112000", "092000"]
-    expected = km.parse_minute_rows(DAY_ROWS, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
+    expected = kis_minute.parse_minute_rows(DAY_ROWS, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
     pd.testing.assert_frame_equal(df, expected)
 
 
 def test_fetch_holiday_returns_empty_not_previous_day(tmp_path: Path) -> None:
     fake = FakeKis()
-    df = km.fetch_minute_day(_client(tmp_path, fake), "005930", dt.date(2026, 10, 18),
+    df = kis_minute.fetch_minute_day(_client(tmp_path, fake), "005930", dt.date(2026, 10, 18),
                              SETTINGS.session_start, SETTINGS.session_end)
     assert df.empty
     assert len(fake.minute_calls) == 1
@@ -134,7 +134,7 @@ def test_fetch_stops_when_server_makes_no_progress(tmp_path: Path) -> None:
         return httpx.Response(200, json={"rt_cd": "0", "msg_cd": "", "msg1": "", "output2": page})
 
     client = _client(tmp_path, handler)
-    df = km.fetch_minute_day(client, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
+    df = kis_minute.fetch_minute_day(client, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
     assert len(df) == 120
     assert client.calls <= 3  # 토큰 1 + 같은 페이지 2번에서 멈춘다
 
@@ -145,7 +145,7 @@ def test_fetch_trading_days_pages_daily(tmp_path: Path) -> None:
     # 100행 넘는 경우를 보려고 2026년 1~7월 평일을 덧붙인다
     extra = [d.strftime("%Y%m%d") for d in pd.bdate_range("2026-01-02", "2026-07-31").date]
     fake = FakeKis(daily=sorted(set(real + extra)))
-    days = km.fetch_trading_days(_client(tmp_path, fake), "005930", dt.date(2026, 1, 1), dt.date(2026, 10, 21))
+    days = kis_minute.fetch_trading_days(_client(tmp_path, fake), "005930", dt.date(2026, 1, 1), dt.date(2026, 10, 21))
     assert days == sorted(dt.datetime.strptime(d, "%Y%m%d").date() for d in set(real + extra))
     assert dt.date(2026, 10, 9) not in days  # 한글날 (실제 응답에 없음)
     assert days[-1] == dt.date(2026, 10, 21)
@@ -156,23 +156,23 @@ def test_fetch_trading_days_pages_daily(tmp_path: Path) -> None:
 def test_plan_is_oldest_first_and_skips_done(tmp_path: Path) -> None:
     base = tmp_path / "minute"
     d1, d2, d3 = dt.date(2025, 10, 22), dt.date(2025, 10, 23), dt.date(2025, 10, 24)
-    df = km.parse_minute_rows(DAY_ROWS, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
+    df = kis_minute.parse_minute_rows(DAY_ROWS, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
     storage.append_date_part(df, base, d2)
-    plan = km.plan_backfill(["005930", "000660"], [d3, d1, d2], base, skip={("000660", d1)})
+    plan = kis_minute.plan_backfill(["005930", "000660"], [d3, d1, d2], base, skip={("000660", d1)})
     assert plan == [(d1, "005930"), (d2, "000660"), (d3, "005930"), (d3, "000660")]
 
 
 def test_blackout_and_last_complete_day_use_kst() -> None:
     wed = dt.date(2026, 10, 21)
-    assert km.in_blackout(kst(wed, dt.time(9, 0)), SETTINGS)
-    assert km.in_blackout(kst(wed, dt.time(8, 30)), SETTINGS)
-    assert not km.in_blackout(kst(wed, dt.time(15, 40)), SETTINGS)
-    assert not km.in_blackout(kst(wed, dt.time(8, 29)), SETTINGS)
-    assert not km.in_blackout(kst(dt.date(2026, 10, 24), dt.time(10, 0)), SETTINGS)  # 토요일
+    assert kis_minute.in_blackout(kst(wed, dt.time(9, 0)), SETTINGS)
+    assert kis_minute.in_blackout(kst(wed, dt.time(8, 30)), SETTINGS)
+    assert not kis_minute.in_blackout(kst(wed, dt.time(15, 40)), SETTINGS)
+    assert not kis_minute.in_blackout(kst(wed, dt.time(8, 29)), SETTINGS)
+    assert not kis_minute.in_blackout(kst(dt.date(2026, 10, 24), dt.time(10, 0)), SETTINGS)  # 토요일
     # UTC 로 들어와도 KST 로 바꿔 판단한다 (00:30 UTC = 09:30 KST)
-    assert km.in_blackout(dt.datetime(2026, 10, 21, 0, 30, tzinfo=dt.timezone.utc), SETTINGS)
-    assert km.last_complete_day(kst(wed, dt.time(15, 39)), SETTINGS) == dt.date(2026, 10, 20)
-    assert km.last_complete_day(kst(wed, dt.time(16, 0)), SETTINGS) == wed
+    assert kis_minute.in_blackout(dt.datetime(2026, 10, 21, 0, 30, tzinfo=dt.timezone.utc), SETTINGS)
+    assert kis_minute.last_complete_day(kst(wed, dt.time(15, 39)), SETTINGS) == dt.date(2026, 10, 20)
+    assert kis_minute.last_complete_day(kst(wed, dt.time(16, 0)), SETTINGS) == wed
 
 
 # ----- 실행 -----
@@ -183,18 +183,18 @@ def _evening() -> dt.datetime:
 
 def test_run_saves_logs_empty_and_resumes(tmp_path: Path) -> None:
     base = tmp_path / "minute"
-    empty = km.EmptyLog(base)
+    empty = kis_minute.EmptyResultLog(base)
     fake = FakeKis()
     client = _client(tmp_path, fake)
     days = [dt.date(2026, 10, 19), DAY]  # 19일은 가짜 서버에 데이터가 없다
-    tasks = km.plan_backfill(["005930"], days, base, empty.load())
-    res = km.run_backfill(client, tasks, base, SETTINGS, empty, now=_evening)
+    tasks = kis_minute.plan_backfill(["005930"], days, base, empty.load())
+    res = kis_minute.run_backfill(client, tasks, base, SETTINGS, empty, now=_evening)
     assert (res.saved, res.empty, res.errors, res.stopped) == (1, 1, 0, "done")
     assert len(storage.read_date(base, DAY, ["005930"])) == 381
     assert [p.name for p in storage.date_dir(base, DAY).iterdir()] == ["part-00000.parquet"]
     assert empty.load() == {("005930", dt.date(2026, 10, 19))}
     # 다시 계획하면 할 일이 없다
-    assert km.plan_backfill(["005930"], days, base, empty.load()) == []
+    assert kis_minute.plan_backfill(["005930"], days, base, empty.load()) == []
 
 
 def test_run_stops_on_rate_limit_and_keeps_completed(tmp_path: Path) -> None:
@@ -204,16 +204,16 @@ def test_run_stops_on_rate_limit_and_keeps_completed(tmp_path: Path) -> None:
         500, json={"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "초당 거래건수를 초과하였습니다."})
     client = _client(tmp_path, fake, max_retries=1)
     tasks = [(DAY, "005930"), (DAY, "000660")]
-    res = km.run_backfill(client, tasks, base, SETTINGS, km.EmptyLog(base), now=_evening)
+    res = kis_minute.run_backfill(client, tasks, base, SETTINGS, kis_minute.EmptyResultLog(base), now=_evening)
     assert res.stopped == "rate_limit" and res.saved == 1
     assert storage.date_symbols(base, DAY) == {"005930"}  # 멈춰도 다 받은 종목은 저장된다
-    assert km.plan_backfill(["005930", "000660"], [DAY], base) == [(DAY, "000660")]
+    assert kis_minute.plan_backfill(["005930", "000660"], [DAY], base) == [(DAY, "000660")]
 
 
 def test_run_stops_in_blackout(tmp_path: Path) -> None:
     base = tmp_path / "minute"
     fake = FakeKis()
-    res = km.run_backfill(_client(tmp_path, fake), [(DAY, "005930")], base, SETTINGS, km.EmptyLog(base),
+    res = kis_minute.run_backfill(_client(tmp_path, fake), [(DAY, "005930")], base, SETTINGS, kis_minute.EmptyResultLog(base),
                           now=lambda: kst(dt.date(2026, 10, 21), dt.time(10, 0)))
     assert res.stopped == "blackout" and fake.minute_calls == []
 
@@ -225,10 +225,10 @@ def test_run_stops_after_consecutive_errors(tmp_path: Path) -> None:
     fake = FakeKis(minute={})
     for s in syms:
         fake.fail[(s, "20261020")] = bad
-    res = km.run_backfill(_client(tmp_path, fake), [(DAY, s) for s in syms], base, SETTINGS,
-                          km.EmptyLog(base), now=_evening)
+    res = kis_minute.run_backfill(_client(tmp_path, fake), [(DAY, s) for s in syms], base, SETTINGS,
+                          kis_minute.EmptyResultLog(base), now=_evening)
     assert res.stopped == "errors" and res.errors == SETTINGS.max_consecutive_errors
-    assert km.EmptyLog(base).load() == set()  # 오류는 빈 결과로 기록하지 않는다 (다음에 다시 시도)
+    assert kis_minute.EmptyResultLog(base).load() == set()  # 오류는 빈 결과로 기록하지 않는다 (다음에 다시 시도)
 
 
 def test_run_stops_on_network_failure(tmp_path: Path) -> None:
@@ -239,8 +239,8 @@ def test_run_stops_on_network_failure(tmp_path: Path) -> None:
             return _token_response()
         raise httpx.ConnectError("tethering dropped")
 
-    res = km.run_backfill(_client(tmp_path, handler, FakeTime(), max_retries=1), [(DAY, "005930")], base,
-                          SETTINGS, km.EmptyLog(base), now=_evening)
+    res = kis_minute.run_backfill(_client(tmp_path, handler, FakeTime(), max_retries=1), [(DAY, "005930")], base,
+                          SETTINGS, kis_minute.EmptyResultLog(base), now=_evening)
     assert res.stopped == "network" and res.saved == 0
     assert storage.list_dates(base) == []
 
@@ -249,7 +249,7 @@ def test_run_stops_on_network_failure(tmp_path: Path) -> None:
 
 def test_failed_write_leaves_no_part_or_temp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     base = tmp_path / "minute"
-    df = km.parse_minute_rows(DAY_ROWS, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
+    df = kis_minute.parse_minute_rows(DAY_ROWS, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
 
     def boom(src: object, dst: object) -> None:
         raise OSError("disconnected")
@@ -264,18 +264,18 @@ def test_failed_write_leaves_no_part_or_temp(tmp_path: Path, monkeypatch: pytest
 
 def test_calendar_symbol_first_and_dead_day_skipped(tmp_path: Path) -> None:
     base = tmp_path / "minute"
-    empty = km.EmptyLog(base)
+    empty = kis_minute.EmptyResultLog(base)
     old = dt.date(2025, 10, 10)  # 기준 종목도 비는 날 = 조회 범위 밖
-    syms = km.order_symbols(["000660", "005930", "035420"], SETTINGS.calendar_symbol)
+    syms = kis_minute.order_symbols(["000660", "005930", "035420"], SETTINGS.calendar_symbol)
     assert syms == ["005930", "000660", "035420"]
     fake = FakeKis(minute={("005930", "20261020"): DAY_ROWS, ("000660", "20261020"): DAY_ROWS,
                            ("035420", "20261020"): DAY_ROWS})
-    tasks = km.plan_backfill(syms, [old, DAY], base, empty.load(), SETTINGS.calendar_symbol)
-    res = km.run_backfill(_client(tmp_path, fake), tasks, base, SETTINGS, empty, now=_evening)
+    tasks = kis_minute.plan_backfill(syms, [old, DAY], base, empty.load(), SETTINGS.calendar_symbol)
+    res = kis_minute.run_backfill(_client(tmp_path, fake), tasks, base, SETTINGS, empty, now=_evening)
     assert (res.saved, res.empty) == (3, 1)
     assert [c[:2] for c in fake.minute_calls if c[1] == "20251010"] == [("005930", "20251010")]
     # 다음 실행 계획에서도 그 날짜는 통째로 빠진다
-    assert km.plan_backfill(syms, [old, DAY], base, empty.load(), SETTINGS.calendar_symbol) == []
+    assert kis_minute.plan_backfill(syms, [old, DAY], base, empty.load(), SETTINGS.calendar_symbol) == []
 
 
 def test_symbols_batched_into_parts_and_resume(tmp_path: Path) -> None:
@@ -285,12 +285,12 @@ def test_symbols_batched_into_parts_and_resume(tmp_path: Path) -> None:
     syms = [f"{i:06d}" for i in range(7)]
     fake = FakeKis(minute={(s, "20261020"): DAY_ROWS for s in syms})
     settings = dataclasses.replace(SETTINGS, batch_symbols=3)
-    tasks = km.plan_backfill(syms, [DAY], base)
-    res = km.run_backfill(_client(tmp_path, fake), tasks[:5], base, settings, km.EmptyLog(base), now=_evening)
+    tasks = kis_minute.plan_backfill(syms, [DAY], base)
+    res = kis_minute.run_backfill(_client(tmp_path, fake), tasks[:5], base, settings, kis_minute.EmptyResultLog(base), now=_evening)
     assert res.saved == 5
     parts = sorted(p.name for p in storage.date_dir(base, DAY).iterdir())
     assert parts == ["part-00000.parquet", "part-00001.parquet"]  # 3종목 + 멈출 때 남은 2종목
-    assert km.plan_backfill(syms, [DAY], base) == [(DAY, "000005"), (DAY, "000006")]
+    assert kis_minute.plan_backfill(syms, [DAY], base) == [(DAY, "000005"), (DAY, "000006")]
     df = storage.read_date(base, DAY)
     assert df.groupby("symbol").size().tolist() == [381] * 5
     assert len(storage.read_date(base, DAY, ["000001"])) == 381
@@ -301,8 +301,8 @@ def test_batch_flushed_when_day_changes(tmp_path: Path) -> None:
     d0 = dt.date(2026, 10, 19)
     rows19 = [dict(r, stck_bsop_date="20261019") for r in DAY_ROWS]
     fake = FakeKis(minute={("005930", "20261019"): rows19, ("005930", "20261020"): DAY_ROWS})
-    tasks = km.plan_backfill(["005930"], [d0, DAY], base)
-    km.run_backfill(_client(tmp_path, fake), tasks, base, SETTINGS, km.EmptyLog(base), now=_evening)
+    tasks = kis_minute.plan_backfill(["005930"], [d0, DAY], base)
+    kis_minute.run_backfill(_client(tmp_path, fake), tasks, base, SETTINGS, kis_minute.EmptyResultLog(base), now=_evening)
     assert storage.list_dates(base) == [d0, DAY]
     first = storage.read_date(base, d0)
     assert from_epoch_ns(int(first["ts"].iloc[0])).astimezone(KST).date() == d0
@@ -310,6 +310,6 @@ def test_batch_flushed_when_day_changes(tmp_path: Path) -> None:
 
 def test_seconds_until_blackout_end() -> None:
     wed = dt.date(2026, 10, 21)
-    assert km.seconds_until_blackout_end(kst(wed, dt.time(15, 0)), SETTINGS) == 40 * 60
-    assert km.seconds_until_blackout_end(kst(wed, dt.time(16, 0)), SETTINGS) == 0
-    assert km.seconds_until_blackout_end(kst(dt.date(2026, 10, 24), dt.time(10, 0)), SETTINGS) == 0  # 토요일
+    assert kis_minute.seconds_until_blackout_end(kst(wed, dt.time(15, 0)), SETTINGS) == 40 * 60
+    assert kis_minute.seconds_until_blackout_end(kst(wed, dt.time(16, 0)), SETTINGS) == 0
+    assert kis_minute.seconds_until_blackout_end(kst(dt.date(2026, 10, 24), dt.time(10, 0)), SETTINGS) == 0  # 토요일

@@ -63,15 +63,16 @@ def load_master_settings(config_dir: Path | None = None) -> MasterSettings:
     """kis.yaml 의 master 를 읽는다. 검증: https 주소, 그룹코드 2글자."""
     data = read_config("kis.yaml", config_dir)
     try:
-        m = data["master"]
-        s = MasterSettings(kospi_url=str(m["kospi_url"]), collect_groups=tuple(str(g) for g in m["collect_groups"]))
+        master_cfg = data["master"]
+        settings = MasterSettings(kospi_url=str(master_cfg["kospi_url"]),
+                                  collect_groups=tuple(str(group) for group in master_cfg["collect_groups"]))
     except KeyError as e:
         raise ConfigError(f"kis.yaml master 에 필수 항목이 없습니다: {e}") from e
-    if not s.kospi_url.startswith("https://"):
-        raise ConfigError(f"마스터 주소는 https 여야 합니다: {s.kospi_url}")
-    if not s.collect_groups or any(len(g) != 2 for g in s.collect_groups):
-        raise ConfigError(f"collect_groups 는 2글자 그룹코드 목록이어야 합니다: {s.collect_groups}")
-    return s
+    if not settings.kospi_url.startswith("https://"):
+        raise ConfigError(f"마스터 주소는 https 여야 합니다: {settings.kospi_url}")
+    if not settings.collect_groups or any(len(group) != 2 for group in settings.collect_groups):
+        raise ConfigError(f"collect_groups 는 2글자 그룹코드 목록이어야 합니다: {settings.collect_groups}")
+    return settings
 
 
 def master_path(listing_dir: Path, day: dt.date) -> Path:
@@ -86,13 +87,15 @@ def download_kospi_master(listing_dir: Path, day: dt.date, url: str, http: httpx
     출력: 저장된 zip 경로. 받은 내용이 zip 이 아니거나 너무 크면 MasterFormatError (저장하지 않는다)
     """
     path = master_path(listing_dir, day)
+    # 하루 한 번만 받는다 (이미 있으면 그 파일을 쓴다. raw/ 는 덮어쓰지 않는다)
     if path.is_file():
         return path
+    # 리다이렉트를 따라가지 않는다 (설정한 주소가 아닌 곳에서 받지 않게)
     client = http or httpx.Client(timeout=30, follow_redirects=False)
     try:
-        r = client.get(url)
-        r.raise_for_status()
-        content = r.content
+        response = client.get(url)
+        response.raise_for_status()
+        content = response.content
     finally:
         if http is None:
             client.close()
@@ -100,35 +103,39 @@ def download_kospi_master(listing_dir: Path, day: dt.date, url: str, http: httpx
         raise MasterFormatError(f"마스터 파일이 너무 큽니다: {len(content)} bytes")
     read_master_text(content)  # 형식 확인 후에만 저장한다
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".tmp-{path.name}.{os.getpid()}")
-    tmp.write_bytes(content)
+    # storage 와 같은 방식: 임시 파일에 쓰고 하드 링크로 이름을 붙인다 (덮어쓰지 않음)
+    tmp_path = path.with_name(f".tmp-{path.name}.{os.getpid()}")
+    tmp_path.write_bytes(content)
     try:
-        os.link(tmp, path)
+        os.link(tmp_path, path)
     except FileExistsError:
         pass  # 같은 날 다른 실행이 먼저 저장했다. 기존 파일을 그대로 쓴다
     finally:
-        tmp.unlink()
+        tmp_path.unlink()
     return path
 
 
 def read_master_text(zip_bytes: bytes) -> list[str]:
     """zip 바이트에서 kospi_code.mst 를 읽어 줄 목록(cp949 해석, 줄바꿈 제거)으로 돌려준다."""
     try:
-        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+        archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
     except zipfile.BadZipFile as e:
         raise MasterFormatError("zip 파일이 아닙니다") from e
-    with zf:
-        names = zf.namelist()
+    with archive:
+        # 안에 정확히 kospi_code.mst 하나만 있어야 한다 (다른 파일이 섞이면 받은 것이 이상한 것)
+        names = archive.namelist()
         if names != [KOSPI_MASTER_FILE]:
             raise MasterFormatError(f"zip 안 파일이 예상과 다릅니다: {names}")
-        info = zf.getinfo(KOSPI_MASTER_FILE)
+        # 압축 해제 크기를 먼저 확인한다 (압축 폭탄 방지)
+        info = archive.getinfo(KOSPI_MASTER_FILE)
         if info.file_size > _MAX_MEMBER_BYTES:
             raise MasterFormatError(f"마스터 파일이 너무 큽니다: {info.file_size} bytes")
-        raw = zf.read(KOSPI_MASTER_FILE)
-    lines = [ln.rstrip(b"\r") for ln in raw.split(b"\n") if ln.strip()]
-    if not lines:
+        raw_bytes = archive.read(KOSPI_MASTER_FILE)
+    # 줄 단위로 나누고 빈 줄은 버린다. 한글 종목명은 cp949 로 인코딩되어 있다
+    raw_lines = [raw_line.rstrip(b"\r") for raw_line in raw_bytes.split(b"\n") if raw_line.strip()]
+    if not raw_lines:
         raise MasterFormatError("마스터 파일이 비어 있습니다")
-    return [ln.decode("cp949") for ln in lines]
+    return [raw_line.decode("cp949") for raw_line in raw_lines]
 
 
 def parse_kospi_master(lines: list[str]) -> pd.DataFrame:
@@ -138,25 +145,31 @@ def parse_kospi_master(lines: list[str]) -> pd.DataFrame:
     listed_shares(주), market_cap(억원) 은 정수, 나머지는 문자열. is_preferred = preferred 가 "0" 이 아님
     """
     records = []
-    for i, line in enumerate(lines):
+    for line_number, line in enumerate(lines, start=1):
         if len(line) <= PART2_WIDTH + 21:
-            raise MasterFormatError(f"{i + 1}번째 줄이 너무 짧습니다")
+            raise MasterFormatError(f"{line_number}번째 줄이 너무 짧습니다")
+        # 한 줄 = 앞부분(코드·ISIN·한글 이름, 길이 가변) + 뒷부분(고정폭 PART2_WIDTH 글자)
+        # 한글 이름 길이가 줄마다 달라서 뒷부분은 끝에서부터 잘라야 정확하다
         head, tail = line[:-PART2_WIDTH], line[-PART2_WIDTH:]
         if not tail.isascii():
-            raise MasterFormatError(f"{i + 1}번째 줄 고정폭 부분에 ASCII 가 아닌 글자가 있습니다")
-        rec: dict[str, object] = {"code": head[0:9].strip(), "isin": head[9:21].strip(), "name": head[21:].strip()}
-        pos = 0
+            raise MasterFormatError(f"{line_number}번째 줄 고정폭 부분에 ASCII 가 아닌 글자가 있습니다")
+        # 앞부분: 0~8 단축코드(9자리 중 앞 6자리), 9~20 ISIN, 21~ 종목명
+        record: dict[str, object] = {"code": head[0:9].strip(), "isin": head[9:21].strip(),
+                                     "name": head[21:].strip()}
+        # 뒷부분: 정해진 폭대로 차례로 자른다
+        position = 0
         for name, width in _PART2_FIELDS:
-            rec[name] = tail[pos:pos + width].strip()
-            pos += width
-        records.append(rec)
-    df = pd.DataFrame(records)
-    for col in _INT_FIELDS:
-        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype("int64")
-    df["is_preferred"] = df["preferred"].ne("0") & df["preferred"].ne("")
-    if df["code"].duplicated().any():
+            record[name] = tail[position:position + width].strip()
+            position += width
+        records.append(record)
+    master = pd.DataFrame(records)
+    # 숫자 필드는 정수로 (빈칸은 0)
+    for column in _INT_FIELDS:
+        master[column] = pd.to_numeric(master[column], errors="coerce").fillna(0).astype("int64")
+    master["is_preferred"] = master["preferred"].ne("0") & master["preferred"].ne("")
+    if master["code"].duplicated().any():
         raise MasterFormatError("단축코드가 중복되었습니다")
-    return df
+    return master
 
 
 def load_kospi_master(path: Path) -> pd.DataFrame:
@@ -166,6 +179,8 @@ def load_kospi_master(path: Path) -> pd.DataFrame:
 
 def collect_symbols(master: pd.DataFrame, groups: tuple[str, ...]) -> list[str]:
     """분봉 수집 대상 종목코드. 그룹코드가 groups 안인 6자리 코드, 시가총액 내림차순 (같으면 코드 순)."""
-    sel = master[master["group"].isin(groups) & master["code"].str.fullmatch(r"[0-9A-Z]{6}")]
-    sel = sel.sort_values(["market_cap", "code"], ascending=[False, True], kind="stable")
-    return sel["code"].tolist()
+    # 그룹(ST = 주권)이 맞고 코드가 6자리인 종목만 (ETF·ETN·리츠 등은 그룹이 달라 빠진다)
+    selected = master[master["group"].isin(groups) & master["code"].str.fullmatch(r"[0-9A-Z]{6}")]
+    # 시가총액이 큰 종목부터 받는다 (중간에 멈춰도 중요한 종목이 먼저 받아져 있게)
+    selected = selected.sort_values(["market_cap", "code"], ascending=[False, True], kind="stable")
+    return selected["code"].tolist()

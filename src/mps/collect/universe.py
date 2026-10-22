@@ -31,26 +31,29 @@ class UniverseSettings:
 
 def load_universe_settings(config_dir: Path | None = None) -> UniverseSettings:
     """universe.yaml 을 읽는다. 검증: 양수, min_history_days ≥ window_days."""
-    d = read_config("universe.yaml", config_dir)
+    data = read_config("universe.yaml", config_dir)
     try:
-        s = UniverseSettings(top_n=int(d["top_n"]), window_days=int(d["window_days"]),
-                             min_history_days=int(d["min_history_days"]), min_price=int(d["min_price"]),
-                             exclude_preferred=bool(d["exclude_preferred"]),
-                             extra_minute_symbols=tuple(str(c) for c in d.get("extra_minute_symbols") or ()))
+        settings = UniverseSettings(
+            top_n=int(data["top_n"]), window_days=int(data["window_days"]),
+            min_history_days=int(data["min_history_days"]), min_price=int(data["min_price"]),
+            exclude_preferred=bool(data["exclude_preferred"]),
+            extra_minute_symbols=tuple(str(code) for code in data.get("extra_minute_symbols") or ()))
     except KeyError as e:
         raise ConfigError(f"universe.yaml 에 필수 항목이 없습니다: {e}") from e
-    if min(s.top_n, s.window_days) <= 0 or s.min_history_days < s.window_days or s.min_price < 0:
+    if (min(settings.top_n, settings.window_days) <= 0 or settings.min_history_days < settings.window_days
+            or settings.min_price < 0):
         raise ConfigError("universe.yaml 값이 잘못되었습니다 (양수, min_history_days ≥ window_days)")
-    return s
+    return settings
 
 
 def month_first_days(trading_days: list[dt.date], start: dt.date, end: dt.date) -> list[dt.date]:
     """start~end 사이 각 달의 첫 거래일."""
-    out: dict[tuple[int, int], dt.date] = {}
-    for d in sorted(trading_days):
-        if start <= d <= end:
-            out.setdefault((d.year, d.month), d)
-    return sorted(out.values())
+    first_day_by_month: dict[tuple[int, int], dt.date] = {}
+    # 날짜 순으로 보며 (연, 월) 마다 처음 나온 날만 남긴다
+    for day in sorted(trading_days):
+        if start <= day <= end:
+            first_day_by_month.setdefault((day.year, day.month), day)
+    return sorted(first_day_by_month.values())
 
 
 def monthly_universe(daily: pd.DataFrame, month_days: list[dt.date], settings: UniverseSettings,
@@ -61,35 +64,42 @@ def monthly_universe(daily: pd.DataFrame, month_days: list[dt.date], settings: U
     출력: month(그달 첫 거래일), symbol, rank(1부터), avg_value(원, 직전 window 평균 거래대금) — month, rank 순
     각 달은 그달 첫 거래일 장 시작 전에 확정된 일봉(ts < 장 시작)만 쓴다.
     """
-    cols = ["month", "symbol", "rank", "avg_value"]
-    df = daily.sort_values(["symbol", "ts"], kind="stable")
+    columns = ["month", "symbol", "rank", "avg_value"]
+    # 종목별 시간 순으로 정렬해 두어야 tail(창)·last(직전 종가)가 바르게 나온다
+    daily_sorted = daily.sort_values(["symbol", "ts"], kind="stable")
     if settings.exclude_preferred and preferred:
-        df = df[~df["symbol"].isin(preferred)]
-    out = []
-    for m in month_days:
-        cutoff = to_epoch_ns(kst(m, open_time))
-        past = df[df["ts"] < cutoff]
-        g = past.groupby("symbol", sort=False)
-        n = g.size()
-        last = g.tail(settings.window_days).groupby("symbol", sort=False)
-        stats = pd.DataFrame({"n": n, "avg_value": last["value"].mean(), "close": g["close"].last()})
+        daily_sorted = daily_sorted[~daily_sorted["symbol"].isin(preferred)]
+    monthly_frames = []
+    for month_first in month_days:
+        # 시점 기준 구성: 그달 첫 거래일 장 시작 "전"에 확정된 일봉만 쓴다 (그날 일봉 ts=15:30 은 빠진다)
+        cutoff_ns = to_epoch_ns(kst(month_first, open_time))
+        known_daily = daily_sorted[daily_sorted["ts"] < cutoff_ns]
+        by_symbol = known_daily.groupby("symbol", sort=False)
+        # 상장 후 기록 일수, 직전 window 일 평균 거래대금, 직전 종가
+        history_days = by_symbol.size()
+        recent = by_symbol.tail(settings.window_days).groupby("symbol", sort=False)
+        stats = pd.DataFrame({"n": history_days, "avg_value": recent["value"].mean(),
+                              "close": by_symbol["close"].last()})
+        # 신규 상장(기록 부족)과 저가주는 뺀다
         stats = stats[(stats["n"] >= settings.min_history_days) & (stats["close"] >= settings.min_price)]
+        # 평균 거래대금 상위 top_n (같으면 원래 순서 유지)
         top = stats.sort_values(["avg_value"], ascending=False, kind="stable").head(settings.top_n)
-        out.append(pd.DataFrame({"month": m, "symbol": top.index, "rank": range(1, len(top) + 1),
-                                 "avg_value": top["avg_value"].round().astype("int64").to_numpy()}))
-    if not out:
-        return pd.DataFrame(columns=cols)
-    return pd.concat(out, ignore_index=True)[cols]
+        monthly_frames.append(pd.DataFrame({"month": month_first, "symbol": top.index, "rank": range(1, len(top) + 1),
+                                            "avg_value": top["avg_value"].round().astype("int64").to_numpy()}))
+    if not monthly_frames:
+        return pd.DataFrame(columns=columns)
+    return pd.concat(monthly_frames, ignore_index=True)[columns]
 
 
 def union_symbols(universe: pd.DataFrame, extra: tuple[str, ...] = ()) -> list[str]:
     """분봉 수집 대상: extra 를 맨 앞에, 이어서 기간 내 한 번이라도 종목군에 든 종목 (최고 순위 순, 같으면 코드 순)."""
-    best = universe.groupby("symbol")["rank"].min().reset_index()
-    ranked = best.sort_values(["rank", "symbol"], kind="stable")["symbol"].tolist()
+    # 종목마다 기간 중 가장 좋았던 순위
+    best_rank = universe.groupby("symbol")["rank"].min().reset_index()
+    ranked = best_rank.sort_values(["rank", "symbol"], kind="stable")["symbol"].tolist()
     return list(dict.fromkeys([*extra, *ranked]))
 
 
 def trading_days_from_daily(daily: pd.DataFrame) -> list[dt.date]:
     """일봉 ts 에서 거래일 목록 (KST 날짜)."""
-    ts = pd.to_datetime(daily["ts"].unique(), unit="ns", utc=True).tz_convert(KST)
-    return sorted({t.date() for t in ts})
+    timestamps = pd.to_datetime(daily["ts"].unique(), unit="ns", utc=True).tz_convert(KST)
+    return sorted({timestamp.date() for timestamp in timestamps})

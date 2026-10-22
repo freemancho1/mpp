@@ -23,8 +23,9 @@ def main() -> None:
     ap.add_argument("--signal-strength", type=float, default=None, help="예측 신호 강도 (0 이면 신호 없음)")
     ap.add_argument("--seed", type=int, default=None)
     args = ap.parse_args()
-    overrides = {k: v for k, v in {"n_days": args.n_days, "signal_strength": args.signal_strength,
-                                   "seed": args.seed}.items() if v is not None}
+    # 명령줄로 준 값만 synthetic.yaml 위에 덮어쓴다 (None 은 "주지 않음")
+    given = {"n_days": args.n_days, "signal_strength": args.signal_strength, "seed": args.seed}
+    overrides = {key: value for key, value in given.items() if value is not None}
     summary = run_generation(args.variant, **overrides)
     print(summary)
 

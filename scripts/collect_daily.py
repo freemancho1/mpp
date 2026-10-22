@@ -18,8 +18,8 @@ import sys
 import _bootstrap  # noqa: F401
 
 from collect_minute import _symbols
-from mps.collect import kis_daily as kd
-from mps.collect import kis_minute as km
+from mps.collect import kis_daily
+from mps.collect import kis_minute
 from mps.collect.kis_rest import KisRestClient, load_credentials, load_kis_settings
 from mps.common.config import load_paths
 from mps.common.logging import setup_logging
@@ -41,29 +41,31 @@ def main() -> None:
     kis = load_kis_settings()
     if kis.mode != "paper":
         sys.exit(f"수집은 모의투자 서버에서만 돌린다 (trading_mode={kis.mode})")
-    minute_settings = km.load_backfill_settings()
-    settings = kd.load_daily_settings()
+    minute_settings = kis_minute.load_backfill_settings()
+    settings = kis_daily.load_daily_settings()
     now = now_kst()
-    if km.in_blackout(now, minute_settings) and not args.ignore_blackout:
+    if kis_minute.in_blackout(now, minute_settings) and not args.ignore_blackout:
         sys.exit("거래일 장중에는 실행하지 않는다 (--ignore-blackout 으로 무시)")
     symbols = _symbols(args, paths["raw_listing"], now.date())
-    end = km.last_complete_day(now, minute_settings)
+    # 기본: 오늘 날짜로 새 스냅숏 (수정주가는 받은 날마다 달라질 수 있어 받은 날별로 쌓는다)
+    end = kis_minute.last_complete_day(now, minute_settings)
     snapshot = now.date()
+    # --snapshot: 끊긴 지난 스냅숏 이어 받기. 그 뒤로 끝난 거래일이 없을 때만 허락한다
     if args.snapshot is not None:
         snapshot = args.snapshot
         try:
-            end = kd.resume_snapshot_end(paths["raw_daily"], snapshot, end)
+            end = kis_daily.resume_snapshot_end(paths["raw_daily"], snapshot, end)
         except ValueError as e:
             sys.exit(str(e))
     start = snapshot - dt.timedelta(days=settings.lookback_days)
     log.info("일봉 %d종목, %s~%s, 스냅숏 %s", len(symbols), start, end, snapshot)
     with KisRestClient(kis, load_credentials()) as client:
-        res = kd.run_daily_backfill(client, symbols, paths["raw_daily"], snapshot, start, end, settings)
-    log.info("끝: %s, 저장 %d, 빈 결과 %d, 오류 %d, 호출 %d", res.stopped, res.saved, res.empty, res.errors,
-             res.calls)
-    for sample in res.error_samples:
+        result = kis_daily.run_daily_backfill(client, symbols, paths["raw_daily"], snapshot, start, end, settings)
+    log.info("끝: %s, 저장 %d, 빈 결과 %d, 오류 %d, 호출 %d", result.stopped, result.saved, result.empty,
+             result.errors, result.calls)
+    for sample in result.error_samples:
         log.info("  오류 예: %s", sample)
-    if res.stopped != "done":
+    if result.stopped != "done":
         sys.exit(1)
 
 

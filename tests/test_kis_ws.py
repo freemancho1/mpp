@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from mps.collect import kis_ws as kw
+from mps.collect import kis_ws
 from mps.collect import storage
 from mps.common.timeutil import KST, from_epoch_ns
 
-SETTINGS = kw.load_realtime_settings()
+SETTINGS = kis_ws.load_realtime_settings()
 DAY = dt.date(2026, 10, 22)
 
 
@@ -73,51 +73,51 @@ class FakeWs:
         raise TimeoutError
 
 
-def _collector(tmp_path: Path, clock: FakeClock, waits: list[float] | None = None) -> kw.RealtimeCollector:
+def _collector(tmp_path: Path, clock: FakeClock, waits: list[float] | None = None) -> kis_ws.RealtimeCollector:
     async def sleep(seconds: float) -> None:
         if waits is not None:
             waits.append(seconds)
 
-    return kw.RealtimeCollector(SETTINGS, ["005930", "069500"], tmp_path / "ticks", tmp_path / "book",
+    return kis_ws.RealtimeCollector(SETTINGS, ["005930", "069500"], tmp_path / "ticks", tmp_path / "book",
                                 clock=clock, sleep=sleep)
 
 
 def test_parse_tick_and_side_mapping() -> None:
-    frame = kw.parse_data(_frame("H0STCNT0", _tick_fields(side="1"), _tick_fields(side="5", qty=3)),
+    frame = kis_ws.parse_data(_frame("H0STCNT0", _tick_fields(side="1"), _tick_fields(side="5", qty=3)),
                           {"H0STCNT0": 22})
     assert frame is not None and len(frame.records) == 2
-    rows = [kw.tick_row(r, DAY) for r in frame.records]
+    rows = [kis_ws.tick_row(r, DAY) for r in frame.records]
     assert [r["side"] for r in rows] == [1, -1] and rows[1]["qty"] == 3
     t = from_epoch_ns(rows[0]["ts"]).astimezone(KST)
     assert (t.date(), t.time()) == (DAY, dt.time(9, 0, 1))
-    assert kw.tick_row(_tick_fields(side="3"), DAY)["side"] == 0  # 장전
+    assert kis_ws.tick_row(_tick_fields(side="3"), DAY)["side"] == 0  # 장전
 
 
 def test_parse_ignores_encrypted_json_and_unknown_tr() -> None:
-    assert kw.parse_data("1|H0STCNI9|001|xxxx", {"H0STCNT0": 22}) is None
-    assert kw.parse_data('{"header": {}}', {"H0STCNT0": 22}) is None
-    assert kw.parse_data(_frame("H0STXXX0", _tick_fields()), {"H0STCNT0": 22}) is None
+    assert kis_ws.parse_data("1|H0STCNI9|001|xxxx", {"H0STCNT0": 22}) is None
+    assert kis_ws.parse_data('{"header": {}}', {"H0STCNT0": 22}) is None
+    assert kis_ws.parse_data(_frame("H0STXXX0", _tick_fields()), {"H0STCNT0": 22}) is None
 
 
 def test_parse_rejects_inconsistent_field_count() -> None:
     with pytest.raises(ValueError):
-        kw.parse_data("0|H0STCNT0|003|" + "^".join(_tick_fields()), {"H0STCNT0": 22})  # 46 ÷ 3 안 나눠짐
+        kis_ws.parse_data("0|H0STCNT0|003|" + "^".join(_tick_fields()), {"H0STCNT0": 22})  # 46 ÷ 3 안 나눠짐
     with pytest.raises(ValueError):
-        kw.parse_data("0|H0STCNT0|003|" + "^".join(_tick_fields()[:45]), {"H0STCNT0": 22})  # 15개 < 최소
+        kis_ws.parse_data("0|H0STCNT0|003|" + "^".join(_tick_fields()[:45]), {"H0STCNT0": 22})  # 15개 < 최소
 
 
 def test_book_row_levels() -> None:
-    row = kw.book_row(_book_fields(), DAY)
+    row = kis_ws.book_row(_book_fields(), DAY)
     assert row["ask_px_1"] == 61300 and row["ask_px_10"] == 62200
     assert row["bid_px_1"] == 61200 and row["bid_qty_10"] == 2009
-    assert kw.book_row_valid(row)
-    assert not kw.book_row_valid(kw.book_row(_book_fields(ask1=61200, bid1=61200), DAY))
+    assert kis_ws.book_row_valid(row)
+    assert not kis_ws.book_row_valid(kis_ws.book_row(_book_fields(ask1=61200, bid1=61200), DAY))
 
 
 def test_subscribe_message() -> None:
-    m = json.loads(kw.subscribe_message("APPROVAL", "H0STCNT0", "005930"))
+    m = json.loads(kis_ws.subscribe_message("APPROVAL", "H0STCNT0", "005930"))
     assert m["header"]["tr_type"] == "1" and m["body"]["input"] == {"tr_id": "H0STCNT0", "tr_key": "005930"}
-    assert json.loads(kw.subscribe_message("A", "H0STCNT0", "005930", subscribe=False))["header"]["tr_type"] == "2"
+    assert json.loads(kis_ws.subscribe_message("A", "H0STCNT0", "005930", subscribe=False))["header"]["tr_type"] == "2"
 
 
 def test_run_saves_parts_raw_text_and_answers_pingpong(tmp_path: Path) -> None:

@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from mps.collect import kis_minute as km
+from mps.collect import kis_minute
 from mps.collect import storage
 from mps.common.calendar import TradingCalendar
 from mps.common.timeutil import kst, to_epoch_ns
@@ -17,11 +17,11 @@ from mps.features.minute_bars import bars_from_minutes, load_minute_bars
 from tests.test_kis_minute import DAY, DAY_ROWS
 
 CAL = TradingCalendar.from_config()
-SETTINGS = km.load_backfill_settings()
+SETTINGS = kis_minute.load_backfill_settings()
 
 
 def _real_day() -> pd.DataFrame:
-    return km.parse_minute_rows(DAY_ROWS, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
+    return kis_minute.parse_minute_rows(DAY_ROWS, "005930", DAY, SETTINGS.session_start, SETTINGS.session_end)
 
 
 def _minutes(day: dt.date, rows: list[tuple[str, int, int]], symbol: str = "A00001") -> pd.DataFrame:

@@ -25,8 +25,8 @@ from pathlib import Path
 
 import _bootstrap  # noqa: F401
 
-from mps.collect import kis_master as kmst
-from mps.collect import kis_minute as km
+from mps.collect import kis_master
+from mps.collect import kis_minute
 from mps.collect.kis_rest import KisApiError, KisRestClient, KisSettings, load_credentials, load_kis_settings
 from mps.common.config import load_paths
 from mps.common.logging import setup_logging
@@ -36,9 +36,11 @@ from mps.common.timeutil import now_kst
 def _symbols(args: argparse.Namespace, listing_dir: Path, today: dt.date) -> list[str]:
     codes: list[str] = []
     if args.kospi:
-        ms = kmst.load_master_settings()
-        master = kmst.load_kospi_master(kmst.download_kospi_master(listing_dir, today, ms.kospi_url))
-        codes += kmst.collect_symbols(master, ms.collect_groups)
+        # 오늘 종목 마스터를 받아 KOSPI 주권 전체 (raw/listing/<오늘>/ 에 원본 보관)
+        master_settings = kis_master.load_master_settings()
+        master = kis_master.load_kospi_master(
+            kis_master.download_kospi_master(listing_dir, today, master_settings.kospi_url))
+        codes += kis_master.collect_symbols(master, master_settings.collect_groups)
     if args.symbols:
         codes += [c.strip() for c in args.symbols.split(",") if c.strip()]
     if args.symbols_file:
@@ -70,44 +72,53 @@ def main() -> None:
     log = setup_logging("collect_minute", paths["logs"])
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    settings = km.load_backfill_settings()
+    settings = kis_minute.load_backfill_settings()
     kis = load_kis_settings()
     if kis.mode != "paper":
         sys.exit(f"백필은 모의투자 서버에서만 돌린다 (trading_mode={kis.mode})")
-    symbols = km.order_symbols(_symbols(args, paths["raw_listing"], now_kst().date()), settings.calendar_symbol)
+    # 기준 종목(005930)을 맨 앞에: 날짜마다 먼저 받아 조회 범위 안인지 판정한다
+    symbols = kis_minute.order_symbols(_symbols(args, paths["raw_listing"], now_kst().date()),
+                                       settings.calendar_symbol)
+    # --keep-going 이면 멈출 때마다 기다렸다 다시 계획을 세워 이어 받는다
     while True:
         try:
             stopped = _run_once(args, symbols, settings, kis, paths["raw_minute"], log)
         except KisApiError as e:  # 거래일 조회·토큰 발급 중 네트워크 끊김 등
             log.warning("실행 중 KIS 호출 실패: %s", e)
             stopped = "network"
+        # 다 받았거나 종목 오류가 계속되면(사람이 봐야 함) 끝낸다
         if stopped in ("done", "errors") or not args.keep_going:
             break
-        wait = km.seconds_until_blackout_end(now_kst(), settings) if stopped == "blackout" else 0.0
-        wait = wait or settings.retry_wait_minutes * 60
-        log.info("--keep-going: %s 로 멈춤, %.0f분 뒤 다시 시작", stopped, wait / 60)
-        time.sleep(wait + 5)
+        # 장중이면 장중 금지가 끝날 때까지, 그 밖(네트워크·호출 한도)은 정해진 시간만큼 기다린다
+        wait_seconds = (kis_minute.seconds_until_blackout_end(now_kst(), settings)
+                        if stopped == "blackout" else 0.0)
+        wait_seconds = wait_seconds or settings.retry_wait_minutes * 60
+        log.info("--keep-going: %s 로 멈춤, %.0f분 뒤 다시 시작", stopped, wait_seconds / 60)
+        time.sleep(wait_seconds + 5)
     if stopped != "done":
         sys.exit(1)
 
 
-def _run_once(args: argparse.Namespace, symbols: list[str], settings: km.MinuteBackfillSettings, kis: KisSettings,
-              base: Path, log: logging.Logger) -> str:
+def _run_once(args: argparse.Namespace, symbols: list[str], settings: kis_minute.MinuteBackfillSettings,
+              kis: KisSettings, base: Path, log: logging.Logger) -> str:
     """백필 1회. 반환: 멈춘 이유 (done | blackout | rate_limit | network | errors)."""
     now = now_kst()
-    if km.in_blackout(now, settings) and not args.ignore_blackout:
+    if kis_minute.in_blackout(now, settings) and not args.ignore_blackout:
         return "blackout"
-    end = args.end or km.last_complete_day(now, settings)
+    # 받을 기간: lookback 일 전 ~ 분봉이 다 나온 마지막 날 (매번 다시 계산하므로 장 마감 후엔 오늘도 들어간다)
+    end = args.end or kis_minute.last_complete_day(now, settings)
     start = args.start or now.date() - dt.timedelta(days=settings.lookback_days)
-    empty_log = km.EmptyLog(base)
+    empty_log = kis_minute.EmptyResultLog(base)
 
     with KisRestClient(kis, load_credentials()) as client:
-        days = km.fetch_trading_days(client, settings.calendar_symbol, start, end)
+        # 거래일 목록 → 아직 없는 (날짜, 종목) 목록 = 이번에 받을 일
+        days = kis_minute.fetch_trading_days(client, settings.calendar_symbol, start, end)
         skip = set() if args.recheck_empty else empty_log.load()
-        tasks = km.plan_backfill(symbols, days, base, skip, settings.calendar_symbol)
+        tasks = kis_minute.plan_backfill(symbols, days, base, skip, settings.calendar_symbol)
         total = len(tasks)
         if args.max_tasks is not None:
             tasks = tasks[:args.max_tasks]
+        # 종목·날짜 하나에 약 4번 호출 (120봉 × 4페이지)
         est_hours = len(tasks) * 4 / kis.requests_per_second / 3600
         log.info("종목 %d, 거래일 %d (%s~%s), 남은 종목·날짜 %d, 이번 실행 %d (예상 약 %.1f시간)",
                  len(symbols), len(days), days[0] if days else "-", days[-1] if days else "-",
@@ -116,12 +127,13 @@ def _run_once(args: argparse.Namespace, symbols: list[str], settings: km.MinuteB
             return "done"
         if args.ignore_blackout:
             log.warning("blackout 무시: 장중에도 돌린다")
-        res = km.run_backfill(client, tasks, base, settings, empty_log, ignore_blackout=args.ignore_blackout)
-    log.info("끝: %s, 저장 %d, 빈 결과 %d, 오류 %d, 호출 %d", res.stopped, res.saved, res.empty, res.errors,
-             res.calls)
-    for sample in res.error_samples:
+        result = kis_minute.run_backfill(client, tasks, base, settings, empty_log,
+                                         ignore_blackout=args.ignore_blackout)
+    log.info("끝: %s, 저장 %d, 빈 결과 %d, 오류 %d, 호출 %d", result.stopped, result.saved, result.empty,
+             result.errors, result.calls)
+    for sample in result.error_samples:
         log.info("  오류 예: %s", sample)
-    return res.stopped
+    return result.stopped
 
 
 if __name__ == "__main__":

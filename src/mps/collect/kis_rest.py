@@ -105,10 +105,12 @@ def read_env_file(path: Path) -> dict[str, str]:
     values: dict[str, str] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
+        # 빈 줄·주석·= 없는 줄은 건너뛴다
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
         value = value.strip()
+        # KEY="값" 처럼 감싼 따옴표는 뗀다
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1].strip()
         values[key.strip()] = value
@@ -123,26 +125,28 @@ def load_credentials(env_file: Path | None = None, environ: Mapping[str, str] | 
     검증: APP KEY·SECRET 필수, 계좌번호는 비었거나 8자리 숫자, 상품코드는 비었거나 2자리 숫자
     """
     values = read_env_file(env_file or DEFAULT_ENV_FILE)
-    env = os.environ if environ is None else environ
+    environment = os.environ if environ is None else environ
+    # 환경변수에 값이 있으면 .env 보다 먼저 쓴다 (테스트·다른 계좌로 바꿔 끼울 때)
     for key in (ENV_APP_KEY, ENV_APP_SECRET, ENV_ACCOUNT_NO, ENV_ACCOUNT_PRODUCT_CODE):
-        if env.get(key, "").strip():
-            values[key] = env[key].strip()
+        if environment.get(key, "").strip():
+            values[key] = environment[key].strip()
 
-    creds = KisCredentials(
+    credentials = KisCredentials(
         app_key=values.get(ENV_APP_KEY, ""),
         app_secret=values.get(ENV_APP_SECRET, ""),
         account_no=values.get(ENV_ACCOUNT_NO, ""),
         account_product_code=values.get(ENV_ACCOUNT_PRODUCT_CODE, ""),
     )
-    if not creds.app_key or not creds.app_secret:
+    # 값이 잘못돼도 오류 메시지에 값 자체는 넣지 않는다 (키·계좌번호가 로그에 남지 않게)
+    if not credentials.app_key or not credentials.app_secret:
         raise ConfigError(f"{ENV_APP_KEY}, {ENV_APP_SECRET} 가 비어 있습니다 (.env 확인)")
-    if creds.account_no and not (len(creds.account_no) == 8 and creds.account_no.isdigit()):
+    if credentials.account_no and not (len(credentials.account_no) == 8 and credentials.account_no.isdigit()):
         raise ConfigError(f"{ENV_ACCOUNT_NO} 는 계좌번호 앞 8자리 숫자여야 합니다")
-    if creds.account_product_code and not (
-        len(creds.account_product_code) == 2 and creds.account_product_code.isdigit()
+    if credentials.account_product_code and not (
+        len(credentials.account_product_code) == 2 and credentials.account_product_code.isdigit()
     ):
         raise ConfigError(f"{ENV_ACCOUNT_PRODUCT_CODE} 는 2자리 숫자여야 합니다")
-    return creds
+    return credentials
 
 
 def load_kis_settings(config_dir: Path | None = None) -> KisSettings:
@@ -154,6 +158,7 @@ def load_kis_settings(config_dir: Path | None = None) -> KisSettings:
     mode = load_trading_mode(config_dir)
     data = read_config("kis.yaml", config_dir)
     try:
+        # 모드(paper/live)에 맞는 서버 주소를 고른다. 이 파일에서 모드를 바꾸지 않는다
         server = data["servers"][mode]
         rest, token = data["rest"], data["token"]
         settings = KisSettings(
@@ -190,19 +195,22 @@ class RateLimiter:
                  sleep: Callable[[float], None] = time.sleep) -> None:
         if rate <= 0:
             raise ValueError(f"rate 는 양수여야 합니다: {rate}")
+        # 호출 사이 최소 간격 (초)
         self._interval = 1.0 / rate
         self._clock = clock
         self._sleep = sleep
-        self._next: float | None = None
+        # 다음 호출이 허용되는 시각 (처음에는 바로 허용)
+        self._next_allowed_at: float | None = None
 
     def acquire(self) -> float:
         """다음 호출 차례까지 기다린다. 출력: 기다린 시간(초)."""
         now = self._clock()
-        wait = 0.0 if self._next is None else max(0.0, self._next - now)
-        if wait > 0:
-            self._sleep(wait)
-        self._next = max(now, self._next or now) + self._interval
-        return wait
+        wait_seconds = 0.0 if self._next_allowed_at is None else max(0.0, self._next_allowed_at - now)
+        if wait_seconds > 0:
+            self._sleep(wait_seconds)
+        # 오래 쉬었다가 와도 "밀린 몫"을 몰아 쓰지 않게, 지금 시각과 예정 시각 중 늦은 쪽에서 간격을 더한다
+        self._next_allowed_at = max(now, self._next_allowed_at or now) + self._interval
+        return wait_seconds
 
 
 class TokenStore:
@@ -212,6 +220,7 @@ class TokenStore:
     """
 
     def __init__(self, cache_dir: Path, mode: str, app_key: str) -> None:
+        # 키 자체가 아니라 해시 앞 12자리만 파일 이름에 넣는다 (키가 파일 목록에 드러나지 않게)
         digest = hashlib.sha256(app_key.encode()).hexdigest()[:12]
         self.path = cache_dir / f"token-{mode}-{digest}.json"
 
@@ -226,11 +235,13 @@ class TokenStore:
     def save(self, token: str, expires_at: float) -> None:
         """임시 파일에 600 권한으로 쓴 뒤 교체한다."""
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        tmp = self.path.with_name(self.path.name + ".tmp")
-        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"access_token": token, "expires_at": expires_at}, f)
-        os.replace(tmp, self.path)
+        tmp_path = self.path.with_name(self.path.name + ".tmp")
+        # 처음 만들 때부터 600 권한 (만든 뒤 chmod 하면 그 사이 다른 사용자가 읽을 틈이 생긴다)
+        file_descriptor = os.open(tmp_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(file_descriptor, "w", encoding="utf-8") as file:
+            json.dump({"access_token": token, "expires_at": expires_at}, file)
+        # 다 쓴 뒤 한 번에 교체 → 읽는 쪽이 반쯤 쓴 파일을 보지 않는다
+        os.replace(tmp_path, self.path)
 
     def clear(self) -> None:
         """캐시를 무효로 만든다 (서버가 토큰을 거부했을 때)."""
@@ -257,7 +268,7 @@ class KisRestClient:
                  clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep,
                  monotonic: Callable[[], float] = time.monotonic) -> None:
         self.settings = settings
-        self._creds = credentials
+        self._credentials = credentials
         self._http = http or httpx.Client(base_url=settings.rest_url, timeout=settings.timeout_seconds)
         self._clock = clock
         self._sleep = sleep
@@ -278,7 +289,7 @@ class KisRestClient:
 
     @property
     def credentials(self) -> KisCredentials:
-        return self._creds
+        return self._credentials
 
     # ----- 토큰 -----
 
@@ -296,12 +307,12 @@ class KisRestClient:
         return self._issue_token()
 
     def _issue_token(self) -> str:
-        payload = {"grant_type": "client_credentials", "appkey": self._creds.app_key,
-                   "appsecret": self._creds.app_secret}
+        payload = {"grant_type": "client_credentials", "appkey": self._credentials.app_key,
+                   "appsecret": self._credentials.app_secret}
         for attempt in range(2):
-            r = self._post_auth("/oauth2/tokenP", payload, "tokenP")
-            body = _json(r)
-            if r.status_code == 200 and body.get("access_token"):
+            response = self._post_auth("/oauth2/tokenP", payload, "tokenP")
+            body = _json(response)
+            if response.status_code == 200 and body.get("access_token"):
                 self._token = str(body["access_token"])
                 self._expires_at = self._clock() + float(body.get("expires_in", 86400))
                 self._store.save(self._token, self._expires_at)
@@ -310,11 +321,12 @@ class KisRestClient:
                 return self._token
             code = str(body.get("error_code") or body.get("msg_cd") or "")
             message = str(body.get("error_description") or body.get("msg1") or "")
+            # 토큰 발급은 1분에 한 번만 된다. 처음 걸렸을 때만 기다렸다 한 번 더 시도한다
             if code == TOKEN_ISSUE_LIMIT_CODE and attempt == 0:
                 log.warning("토큰 발급 제한, %.0f초 후 재시도", self.settings.issue_retry_wait_seconds)
                 self._sleep(self.settings.issue_retry_wait_seconds)
                 continue
-            raise KisApiError(r.status_code, code, message, "tokenP")
+            raise KisApiError(response.status_code, code, message, "tokenP")
         raise AssertionError("unreachable")
 
     def _post_auth(self, path: str, payload: Mapping[str, str], name: str) -> httpx.Response:
@@ -336,12 +348,12 @@ class KisRestClient:
 
     def approval_key(self) -> str:
         """WebSocket 접속키를 발급한다 (캐시하지 않는다)."""
-        r = self._post_auth("/oauth2/Approval", {"grant_type": "client_credentials",
-                                                 "appkey": self._creds.app_key,
-                                                 "secretkey": self._creds.app_secret}, "Approval")
-        body = _json(r)
-        if r.status_code != 200 or not body.get("approval_key"):
-            raise KisApiError(r.status_code, str(body.get("error_code") or body.get("msg_cd") or ""),
+        response = self._post_auth("/oauth2/Approval", {"grant_type": "client_credentials",
+                                                        "appkey": self._credentials.app_key,
+                                                        "secretkey": self._credentials.app_secret}, "Approval")
+        body = _json(response)
+        if response.status_code != 200 or not body.get("approval_key"):
+            raise KisApiError(response.status_code, str(body.get("error_code") or body.get("msg_cd") or ""),
                               str(body.get("error_description") or body.get("msg1") or ""), "Approval")
         return str(body["approval_key"])
 
@@ -365,30 +377,36 @@ class KisRestClient:
 
     def _request(self, method: str, path: str, tr_id: str, params: Mapping[str, str] | None = None,
                  body: Mapping[str, str] | None = None, tr_cont: str = "") -> KisResponse:
+        """GET·POST 공통 호출. 재시도 규칙은 get·post docstring 참조."""
         is_post = method == "POST"
         token_retried = False
         attempt = 0
         while True:
+            # KIS 공통 헤더: 접근 토큰 + 앱 키 + 거래 ID. custtype P = 개인
             headers = {
                 "content-type": "application/json; charset=utf-8",
                 "authorization": f"Bearer {self.access_token()}",
-                "appkey": self._creds.app_key,
-                "appsecret": self._creds.app_secret,
+                "appkey": self._credentials.app_key,
+                "appsecret": self._credentials.app_secret,
                 "tr_id": tr_id,
                 "custtype": "P",
             }
+            # 연속 조회(다음 페이지)일 때만 tr_cont 를 붙인다
             if tr_cont:
                 headers["tr_cont"] = tr_cont
+            # 모든 호출은 같은 호출 한도(초당 약 1회)를 지나간다
             self._limiter.acquire()
             try:
                 if is_post:
-                    r = self._http.post(path, json=dict(body or {}), headers=headers)
+                    response = self._http.post(path, json=dict(body or {}), headers=headers)
                 else:
-                    r = self._http.get(path, params=dict(params or {}), headers=headers)
+                    response = self._http.get(path, params=dict(params or {}), headers=headers)
             except httpx.TransportError as e:
                 self.calls += 1
-                not_sent = isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
-                if is_post and not not_sent:
+                # 연결 자체가 안 됐으면 요청이 서버에 가지 않았다 → 주문이어도 다시 보내도 안전하다
+                request_not_sent = isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
+                # 보낸 뒤 응답을 못 받은 주문은 처리됐을 수 있다 → 다시 보내면 중복 주문 위험
+                if is_post and not request_not_sent:
                     raise KisOrderUnknownError(None, "unknown", type(e).__name__, tr_id) from e
                 if attempt >= self.settings.max_retries:
                     raise KisApiError(None, "network", type(e).__name__, tr_id) from e
@@ -396,30 +414,36 @@ class KisRestClient:
                 attempt += 1
                 continue
             self.calls += 1
-            resp = _json(r)
-            code = str(resp.get("msg_cd") or "")
-            if r.status_code == 200 and resp.get("rt_cd") == "0":
-                return KisResponse(body=resp, tr_cont=r.headers.get("tr_cont", ""))
-            message = str(resp.get("msg1") or "").strip()
+            response_body = _json(response)
+            code = str(response_body.get("msg_cd") or "")
+            # 성공: HTTP 200 이고 rt_cd 가 "0"
+            if response.status_code == 200 and response_body.get("rt_cd") == "0":
+                return KisResponse(body=response_body, tr_cont=response.headers.get("tr_cont", ""))
+            message = str(response_body.get("msg1") or "").strip()
+            # 토큰이 무효·만료로 거부되면 처리되지 않은 것이므로 새로 발급해 한 번만 다시 보낸다
             if code in TOKEN_INVALID_CODES and not token_retried:
                 log.warning("접근 토큰 거부 (%s), 새로 발급", code)
                 self._invalidate_token()
                 token_retried = True
                 continue
-            server_error = r.status_code >= 500 and not code
+            # 게이트웨이 코드 없는 5xx: 서버 쪽 일시 오류. 주문이면 처리 여부를 알 수 없다
+            server_error = response.status_code >= 500 and not code
             if is_post and server_error:
-                raise KisOrderUnknownError(r.status_code, "unknown", message, tr_id)
+                raise KisOrderUnknownError(response.status_code, "unknown", message, tr_id)
+            # 다시 보낼 수 있는 경우: 호출 한도 초과(서버가 처리하지 않음), 조회의 5xx
             retryable = code == RATE_LIMIT_CODE or server_error
             if not retryable:
-                raise KisApiError(r.status_code, code, message, tr_id)
+                # 업무 오류(주문 거부, 잘못된 키 등)는 다시 보내도 같으니 바로 올린다
+                raise KisApiError(response.status_code, code, message, tr_id)
             if attempt >= self.settings.max_retries:
-                cls = KisRateLimitError if code == RATE_LIMIT_CODE else KisApiError
-                raise cls(r.status_code, code or "http", message, tr_id)
-            self._backoff(attempt, tr_id, code or f"http {r.status_code}")
+                error_class = KisRateLimitError if code == RATE_LIMIT_CODE else KisApiError
+                raise error_class(response.status_code, code or "http", message, tr_id)
+            self._backoff(attempt, tr_id, code or f"http {response.status_code}")
             attempt += 1
 
     def _backoff(self, attempt: int, tr_id: str, reason: str) -> None:
-        wait = min(self.settings.backoff_base_seconds * 2 ** attempt, self.settings.backoff_max_seconds)
+        """지수 백오프 대기: 1, 2, 4, 8 … 초, 최대 backoff_max_seconds."""
+        wait_seconds = min(self.settings.backoff_base_seconds * 2 ** attempt, self.settings.backoff_max_seconds)
         log.warning("KIS 재시도 %d/%d (tr_id=%s, %s), %.1f초 대기", attempt + 1, self.settings.max_retries,
-                    tr_id, reason, wait)
-        self._sleep(wait)
+                    tr_id, reason, wait_seconds)
+        self._sleep(wait_seconds)

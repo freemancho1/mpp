@@ -41,14 +41,15 @@ def load_daily_settings(config_dir: Path | None = None) -> DailyBackfillSettings
     """kis.yaml 의 daily_backfill 을 읽는다. 검증: lookback·batch 양수."""
     data = read_config("kis.yaml", config_dir)
     try:
-        d = data["daily_backfill"]
-        s = DailyBackfillSettings(lookback_days=int(d["lookback_days"]), adjusted=bool(d["adjusted"]),
-                                  batch_symbols=int(d["batch_symbols"]))
+        daily_cfg = data["daily_backfill"]
+        settings = DailyBackfillSettings(lookback_days=int(daily_cfg["lookback_days"]),
+                                         adjusted=bool(daily_cfg["adjusted"]),
+                                         batch_symbols=int(daily_cfg["batch_symbols"]))
     except KeyError as e:
         raise ConfigError(f"kis.yaml daily_backfill 에 필수 항목이 없습니다: {e}") from e
-    if s.lookback_days <= 0 or s.batch_symbols <= 0:
+    if settings.lookback_days <= 0 or settings.batch_symbols <= 0:
         raise ConfigError("daily_backfill lookback_days, batch_symbols 는 양수여야 합니다")
-    return s
+    return settings
 
 
 def fetch_daily(client: KisRestClient, symbol: str, start: dt.date, end: dt.date, adjusted: bool,
@@ -58,47 +59,53 @@ def fetch_daily(client: KisRestClient, symbol: str, start: dt.date, end: dt.date
     출력: DAILY_COLUMNS DataFrame, ts 오름차순. ts = 그날 close_time(장 마감) KST. 가격 원, 거래량 주, 거래대금 원
     한 번에 100일까지라 끝에서부터 거꾸로 넘긴다. 데이터가 없으면 빈 DataFrame
     """
-    rows: dict[dt.date, dict[str, object]] = {}
-    upper = end
-    while upper >= start:
-        resp = client.get(DAILY_PATH, DAILY_TR_ID, {
+    rows_by_day: dict[dt.date, dict[str, object]] = {}
+    # 최근부터 100일씩 거꾸로 받는다
+    page_end = end
+    while page_end >= start:
+        response = client.get(DAILY_PATH, DAILY_TR_ID, {
             "FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": symbol,
-            "FID_INPUT_DATE_1": start.strftime("%Y%m%d"), "FID_INPUT_DATE_2": upper.strftime("%Y%m%d"),
-            "FID_PERIOD_DIV_CODE": "D", "FID_ORG_ADJ_PRC": "0" if adjusted else "1",
+            "FID_INPUT_DATE_1": start.strftime("%Y%m%d"), "FID_INPUT_DATE_2": page_end.strftime("%Y%m%d"),
+            "FID_PERIOD_DIV_CODE": "D",
+            "FID_ORG_ADJ_PRC": "0" if adjusted else "1",   # 0 = 수정주가, 1 = 원주가
         })
-        got = 0
-        oldest = upper
-        for r in resp.body.get("output2") or []:
-            if not r.get("stck_bsop_date"):
+        rows_in_page = 0
+        oldest_in_page = page_end
+        for row in response.body.get("output2") or []:
+            if not row.get("stck_bsop_date"):
                 continue
-            day = dt.datetime.strptime(r["stck_bsop_date"], "%Y%m%d").date()
-            if not start <= day <= upper:
+            day = dt.datetime.strptime(row["stck_bsop_date"], "%Y%m%d").date()
+            if not start <= day <= page_end:
                 continue
-            got += 1
-            oldest = min(oldest, day)
-            rows[day] = {
+            rows_in_page += 1
+            oldest_in_page = min(oldest_in_page, day)
+            # ts 는 그날 장 마감 시각: 일봉 값은 이 시각 이후에만 알 수 있다 (미래 정보 누출 방지 기준)
+            rows_by_day[day] = {
                 "ts": to_epoch_ns(kst(day, close_time)), "symbol": symbol,
-                "open": int(r["stck_oprc"]), "high": int(r["stck_hgpr"]), "low": int(r["stck_lwpr"]),
-                "close": int(r["stck_clpr"]), "volume": int(r["acml_vol"]), "value": int(r["acml_tr_pbmn"]),
+                "open": int(row["stck_oprc"]), "high": int(row["stck_hgpr"]), "low": int(row["stck_lwpr"]),
+                "close": int(row["stck_clpr"]), "volume": int(row["acml_vol"]),
+                "value": int(row["acml_tr_pbmn"]),   # 거래대금 (원)
                 "adjusted": adjusted,
             }
-        if got < DAILY_PAGE_SIZE:
+        # 한 페이지가 덜 찼으면 시작일까지 다 받은 것이다
+        if rows_in_page < DAILY_PAGE_SIZE:
             break
-        upper = oldest - dt.timedelta(days=1)
-    if not rows:
+        page_end = oldest_in_page - dt.timedelta(days=1)
+    if not rows_by_day:
         return pd.DataFrame(columns=list(DAILY_COLUMNS))
-    return validate_daily(pd.DataFrame([rows[d] for d in sorted(rows)]))
+    return validate_daily(pd.DataFrame([rows_by_day[day] for day in sorted(rows_by_day)]))
 
 
 def snapshot_last_day(base_dir: Path, snapshot_day: dt.date) -> dt.date | None:
     """스냅숏에 저장된 일봉의 마지막 날짜 (KST). 스냅숏이 비어 있으면 None. ts 컬럼만 읽는다."""
-    last: int | None = None
-    for p in storage.date_parts(base_dir, snapshot_day):
-        ts = pq.read_table(p, columns=["ts"]).column("ts")
-        if len(ts):
-            m = pc.max(ts).as_py()
-            last = m if last is None else max(last, m)
-    return None if last is None else from_epoch_ns(last).date()
+    last_ts: int | None = None
+    for path in storage.date_parts(base_dir, snapshot_day):
+        # ts 컬럼만 읽어 part 마다 최댓값을 구한다 (전체를 메모리에 올리지 않는다)
+        ts_column = pq.read_table(path, columns=["ts"]).column("ts")
+        if len(ts_column):
+            part_max = pc.max(ts_column).as_py()
+            last_ts = part_max if last_ts is None else max(last_ts, part_max)
+    return None if last_ts is None else from_epoch_ns(last_ts).date()
 
 
 def resume_snapshot_end(base_dir: Path, snapshot_day: dt.date, end_now: dt.date) -> dt.date:
@@ -125,22 +132,24 @@ def run_daily_backfill(client: KisRestClient, symbols: Sequence[str], base_dir: 
     이미 그 스냅숏에 있는 종목은 건너뛴다. 호출 한도·네트워크 오류가 계속되면 멈추고, 다 받은 묶음은 저장한다.
     """
     close_time = load_market(config_dir).session_close
-    done = storage.date_symbols(base_dir, snapshot_day)
-    todo = [s for s in symbols if s not in done]
+    # 이미 이 스냅숏에 저장된 종목은 빼고 나머지만 받는다 (이어 받기)
+    saved_symbols = storage.date_symbols(base_dir, snapshot_day)
+    todo = [symbol for symbol in symbols if symbol not in saved_symbols]
     result = BackfillResult()
     calls_before = client.calls
     batch: list[pd.DataFrame] = []
 
-    def flush() -> None:
+    def flush_batch() -> None:
+        """묶음을 스냅숏 폴더에 새 part 하나로 저장하고 비운다."""
         nonlocal batch
         if batch:
             storage.append_date_part(pd.concat(batch, ignore_index=True), base_dir, snapshot_day)
             result.saved += len(batch)
         batch = []
 
-    for i, symbol in enumerate(todo):
+    for index, symbol in enumerate(todo):
         try:
-            df = fetch_daily(client, symbol, start, end, settings.adjusted, close_time)
+            symbol_daily = fetch_daily(client, symbol, start, end, settings.adjusted, close_time)
         except KisRateLimitError:
             result.stopped = "rate_limit"
             break
@@ -153,14 +162,14 @@ def run_daily_backfill(client: KisRestClient, symbols: Sequence[str], base_dir: 
                 result.error_samples.append(f"{symbol}: {e}")
             log.warning("%s 일봉 실패: %s", symbol, e)
             continue
-        if df.empty:
+        if symbol_daily.empty:
             result.empty += 1
             continue
-        batch.append(df)
+        batch.append(symbol_daily)
         if len(batch) >= settings.batch_symbols:
-            flush()
-            log.info("일봉 진행 %d/%d, 저장 %d, 호출 %d", i + 1, len(todo), result.saved,
+            flush_batch()
+            log.info("일봉 진행 %d/%d, 저장 %d, 호출 %d", index + 1, len(todo), result.saved,
                      client.calls - calls_before)
-    flush()
+    flush_batch()  # 멈춰도 다 받은 종목은 저장한다
     result.calls = client.calls - calls_before
     return result
