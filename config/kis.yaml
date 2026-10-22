@@ -95,3 +95,6 @@ realtime:
   # 끊겼을 때 다시 접속하기까지 대기 (지수 백오프, 초)
   reconnect_base_seconds: 1.0
   reconnect_max_seconds: 60.0
+  # 이 시간(초) 동안 아무 메시지도 없으면 연결이 죽은 것으로 보고 다시 접속한다
+  # 2026-10-22: 테더링 경로가 바뀐 뒤 소켓은 연결 상태로 남았지만 2시간 넘게 아무것도 오지 않았다
+  idle_reconnect_seconds: 60

@@ -4,6 +4,8 @@
   해석한 레코드는 flush_seconds 마다 raw/ticks, raw/orderbook 에 종목·일자 part 로 추가한다
 - 원문: <raw/ticks|raw/orderbook>/<종목>/<날짜>/ws-<시작 HHMMSS>-<pid>.txt (실행마다 새 파일, 추가만)
 - 끊기면 지수 백오프로 다시 접속하고 같은 구독을 다시 보낸다. PINGPONG 은 그대로 돌려보낸다
+- idle_reconnect_seconds 동안 아무 메시지도 없으면 죽은 연결로 보고 다시 접속한다 (테더링 경로 변경 등으로
+  소켓은 열린 채 데이터만 끊기는 경우)
 - 단일 프로세스 비동기. 파일 쓰기는 asyncio.to_thread 로 이벤트 루프 밖에서 한다
 - 필드 순서는 KIS 문서 기준이다. 모의 서버 첫 수집에서 원문과 대조해 확인한다
 
@@ -54,6 +56,7 @@ class RealtimeSettings:
     flush_seconds: float
     reconnect_base_seconds: float
     reconnect_max_seconds: float
+    idle_reconnect_seconds: float
 
 
 def load_realtime_settings(config_dir: Path | None = None) -> RealtimeSettings:
@@ -70,12 +73,13 @@ def load_realtime_settings(config_dir: Path | None = None) -> RealtimeSettings:
             flush_seconds=float(r["flush_seconds"]),
             reconnect_base_seconds=float(r["reconnect_base_seconds"]),
             reconnect_max_seconds=float(r["reconnect_max_seconds"]),
+            idle_reconnect_seconds=float(r["idle_reconnect_seconds"]),
         )
     except KeyError as e:
         raise ConfigError(f"kis.yaml realtime 에 필수 항목이 없습니다: {e}") from e
     if not s.session_start < s.session_end:
         raise ConfigError("realtime session_start < session_end 이어야 합니다")
-    if s.flush_seconds <= 0 or s.reconnect_base_seconds <= 0 or s.reconnect_max_seconds <= 0:
+    if min(s.flush_seconds, s.reconnect_base_seconds, s.reconnect_max_seconds, s.idle_reconnect_seconds) <= 0:
         raise ConfigError("realtime 주기·대기 시간은 양수여야 합니다")
     return s
 
@@ -150,6 +154,10 @@ def book_row_valid(row: dict[str, Any]) -> bool:
 
 
 # ----- 수집기 -----
+
+class WsIdleError(ConnectionError):
+    """idle_reconnect_seconds 동안 메시지가 없어 연결이 죽은 것으로 볼 때."""
+
 
 class WsConnection(Protocol):
     async def send(self, message: str) -> None: ...
@@ -300,13 +308,18 @@ class RealtimeCollector:
                             await ws.send(msg)
                         log.info("WebSocket 접속, 구독 %d건", len(self.symbols) * 2)
                         attempt = 0
+                        last_message = self._clock()
                         while self._clock() < stop_at:
                             try:
                                 message = await asyncio.wait_for(ws.recv(), timeout=1.0)
                             except TimeoutError:
                                 message = None
                             if message is not None:
+                                last_message = self._clock()
                                 await self.handle(ws, message)
+                            idle = (self._clock() - last_message).total_seconds()
+                            if idle >= self.settings.idle_reconnect_seconds:
+                                raise WsIdleError(f"{idle:.0f}초 동안 메시지 없음")
                             if (self._clock() - last_flush).total_seconds() >= self.settings.flush_seconds:
                                 await self.flush()
                                 last_flush = self._clock()

@@ -188,3 +188,23 @@ def test_bad_record_kept_in_raw_but_not_parsed(tmp_path: Path) -> None:
     stats = asyncio.run(_collector(tmp_path, clock).run(connect, "u", "K", clock.now + dt.timedelta(seconds=3)))
     assert stats.bad_records == 1 and stats.ticks == 0
     assert list(storage.day_dir(tmp_path / "ticks", "005930", DAY).glob("ws-*.txt"))
+
+
+def test_idle_connection_is_dropped_and_resubscribed(tmp_path: Path) -> None:
+    clock = FakeClock(dt.datetime(2026, 10, 22, 9, 0, 0, tzinfo=KST))
+    silent = FakeWs([_frame("H0STCNT0", _tick_fields())], clock, step=5.0)  # 첫 메시지 뒤 아무것도 안 옴
+    alive = FakeWs([_frame("H0STCNT0", _tick_fields(hhmmss="090300"))], clock, step=5.0)
+    conns = [silent, alive]
+    used: list[FakeWs] = []
+
+    @contextlib.asynccontextmanager
+    async def connect(url: str) -> AsyncIterator[FakeWs]:
+        ws = conns.pop(0) if conns else FakeWs([], clock, step=5.0)
+        used.append(ws)
+        yield ws
+
+    waits: list[float] = []
+    stop = clock.now + dt.timedelta(seconds=SETTINGS.idle_reconnect_seconds + 30)
+    stats = asyncio.run(_collector(tmp_path, clock, waits).run(connect, "u", "K", stop))
+    assert stats.reconnects >= 1 and used[1] is alive and len(alive.sent) == 4
+    assert stats.ticks == 2
