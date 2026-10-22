@@ -35,35 +35,42 @@ def walk_forward_folds(events: pd.DataFrame, trading_days: list[pd.Timestamp], w
     입력
       events: day(Timestamp), end_ts(ns), t_end(ns) 컬럼이 있는 이벤트 데이터셋
       trading_days: 데이터 전체 거래일 목록 (오름차순). 이벤트가 없는 날도 포함한다
-      wf: 분할 설정
+      wf: 분할 설정 (WalkForward)
     출력: Fold 목록 (시간 순). 학습 이벤트가 min_train_events 미만인 분할은 뺀다
     """
-    days = sorted(pd.Timestamp(d) for d in trading_days)
-    ev_day = pd.to_datetime(events["day"]).to_numpy()
-    t_end = events["t_end"].to_numpy(np.int64)
+    walk_forward = wf
+    days = sorted(pd.Timestamp(day) for day in trading_days)
+    # 분할은 "날짜" 기준이다: 같은 날의 모든 종목 표본은 항상 같은 쪽(학습 또는 검증)에 들어간다
+    event_days = pd.to_datetime(events["day"]).to_numpy()
+    label_end_ns = events["t_end"].to_numpy(np.int64)
 
     folds: list[Fold] = []
-    test_start = wf.train_days + wf.embargo_days
-    k = 0
+    # 첫 검증 구간은 학습 train_days + embargo 뒤에서 시작한다 (날짜 목록의 위치 번호)
+    test_start = walk_forward.train_days + walk_forward.embargo_days
+    fold_number = 0
     while test_start < len(days):
-        test_end = min(test_start + wf.test_days, len(days)) - 1
-        train_end = test_start - wf.embargo_days - 1
-        train_begin = 0 if wf.expanding else max(0, train_end - wf.train_days + 1)
-        tr_days = (days[train_begin], days[train_end])
-        te_days = (days[test_start], days[test_end])
+        test_end = min(test_start + walk_forward.test_days, len(days)) - 1
+        # 학습 끝 = 검증 시작에서 embargo 만큼 앞
+        train_end = test_start - walk_forward.embargo_days - 1
+        # expanding: 학습 시작을 처음에 고정해 점점 늘린다 / 아니면 고정 길이 창
+        train_begin = 0 if walk_forward.expanding else max(0, train_end - walk_forward.train_days + 1)
+        train_range = (days[train_begin], days[train_end])
+        test_range = (days[test_start], days[test_end])
 
-        in_train = (ev_day >= np.datetime64(tr_days[0])) & (ev_day <= np.datetime64(tr_days[1]))
-        in_test = (ev_day >= np.datetime64(te_days[0])) & (ev_day <= np.datetime64(te_days[1]))
+        in_train = (event_days >= np.datetime64(train_range[0])) & (event_days <= np.datetime64(train_range[1]))
+        in_test = (event_days >= np.datetime64(test_range[0])) & (event_days <= np.datetime64(test_range[1]))
 
-        # purge: 검증 구간(embargo 포함) 시작 이후까지 이어지는 학습 라벨 제거
-        embargo_start_day = days[train_end + 1] if wf.embargo_days > 0 else te_days[0]
-        in_train &= t_end < _day_start_ns(embargo_start_day)
+        # purge: 학습 표본 중 라벨이 끝나는 시각(청산 시각)이 검증 구간(embargo 포함) 시작 이후인 것은 뺀다
+        # (라벨이 검증 구간의 가격을 보고 정해진 표본으로 학습하면 검증 성적이 부풀려진다)
+        embargo_start_day = days[train_end + 1] if walk_forward.embargo_days > 0 else test_range[0]
+        in_train &= label_end_ns < _day_start_ns(embargo_start_day)
 
-        tr_idx, te_idx = np.flatnonzero(in_train), np.flatnonzero(in_test)
-        if len(tr_idx) >= wf.min_train_events and len(te_idx) > 0:
-            folds.append(Fold(k, tr_idx, te_idx, tr_days, te_days))
-            k += 1
-        test_start += wf.step_days
+        train_idx, test_idx = np.flatnonzero(in_train), np.flatnonzero(in_test)
+        # 학습 표본이 너무 적은 분할은 의미가 없어 건너뛴다
+        if len(train_idx) >= walk_forward.min_train_events and len(test_idx) > 0:
+            folds.append(Fold(fold_number, train_idx, test_idx, train_range, test_range))
+            fold_number += 1
+        test_start += walk_forward.step_days
     return folds
 
 

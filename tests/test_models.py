@@ -168,3 +168,16 @@ def test_run_training_end_to_end(_isolate_data_root: Path, config_dir: Path) -> 
     assert (base / "models" / "t1" / "final" / "model.pkl").is_file()
     assert (base / "features" / "t1" / "events.parquet").is_file()
     assert not (_isolate_data_root.resolve() / "models").exists()   # 실제 데이터 폴더에는 쓰지 않는다
+
+
+def test_oos_summary_joins_on_symbol_too() -> None:
+    """두 종목이 같은 시각·같은 셋업 이벤트를 가질 때 예측과 라벨이 곱으로 붙지 않는지."""
+    from mps.models.training import oos_summary
+
+    events = pd.DataFrame({"symbol": ["A", "B"], "end_ts": [1, 1], "setup": ["orb", "orb"],
+                           "label": [1, 0], "net_ret": [0.02, -0.01]})
+    oos = pd.DataFrame({"symbol": ["A", "B"], "end_ts": [1, 1], "setup": ["orb", "orb"],
+                        "p_win": [0.9, 0.1], "exp_ret": [0.01, -0.01]})
+    summary = oos_summary(oos, events, min_exp_ret=0.0)
+    assert summary["oos_auc"] == 1.0                 # 곱으로 붙으면 0.5 가 나온다
+    assert summary["oos_n_approved"] == 1 and summary["oos_mean_ret_approved"] == 0.02

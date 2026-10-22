@@ -35,12 +35,15 @@ def basis_breaks(minute_daily: pd.DataFrame, adj_daily: pd.DataFrame, tolerance:
           tolerance (비율 변화 허용치, 예 0.005 = 0.5%)
     출력: symbol, day, ratio_change (오늘 비율 ÷ 전 거래일 비율). 두 자료 모두 있는 날끼리만 비교한다
     """
-    m = minute_daily[["symbol", "day", "close"]].assign(day=lambda x: pd.to_datetime(x["day"]))
-    j = m.merge(adj_daily, on=["symbol", "day"], how="inner").sort_values(["symbol", "day"], kind="stable")
-    j["ratio"] = j["adj_close"] / j["close"]
-    j["ratio_change"] = j["ratio"] / j.groupby("symbol")["ratio"].shift(1)
-    out = j[(j["ratio_change"] - 1).abs() > tolerance]
-    return out[["symbol", "day", "ratio_change"]].reset_index(drop=True)
+    minute_close = minute_daily[["symbol", "day", "close"]].assign(day=lambda frame: pd.to_datetime(frame["day"]))
+    joined = minute_close.merge(adj_daily, on=["symbol", "day"], how="inner")
+    joined = joined.sort_values(["symbol", "day"], kind="stable")
+    # 수정주가 ÷ 원 가격 비율. 분할·병합이 없으면 날마다 같고, 있으면 그날 비율이 바뀐다
+    joined["ratio"] = joined["adj_close"] / joined["close"]
+    joined["ratio_change"] = joined["ratio"] / joined.groupby("symbol")["ratio"].shift(1)
+    # 반올림 차이(허용치 이내)는 무시한다
+    breaks = joined[(joined["ratio_change"] - 1).abs() > tolerance]
+    return breaks[["symbol", "day", "ratio_change"]].reset_index(drop=True)
 
 
 def affected_rows(breaks: pd.DataFrame, symbol_days: pd.DataFrame, window: int) -> pd.DataFrame:
@@ -50,13 +53,18 @@ def affected_rows(breaks: pd.DataFrame, symbol_days: pd.DataFrame, window: int) 
     """
     if breaks.empty:
         return pd.DataFrame(columns=["symbol", "day"])
-    sd = symbol_days[["symbol", "day"]].drop_duplicates().assign(day=lambda x: pd.to_datetime(x["day"]))
-    sd = sd.sort_values(["symbol", "day"], kind="stable").reset_index(drop=True)
-    sd["k"] = sd.groupby("symbol").cumcount()
-    b = breaks.merge(sd, on=["symbol", "day"], how="inner")[["symbol", "k"]].rename(columns={"k": "k0"})
-    j = sd.merge(b, on="symbol")
-    hit = j[(j["k"] >= j["k0"]) & (j["k"] < j["k0"] + window)]
-    return hit[["symbol", "day"]].drop_duplicates().reset_index(drop=True)
+    days_by_symbol = (symbol_days[["symbol", "day"]].drop_duplicates()
+                      .assign(day=lambda frame: pd.to_datetime(frame["day"])))
+    days_by_symbol = days_by_symbol.sort_values(["symbol", "day"], kind="stable").reset_index(drop=True)
+    # 종목마다 거래일 순번 (달력이 아니라 그 종목의 거래일 수로 창을 센다)
+    days_by_symbol["day_number"] = days_by_symbol.groupby("symbol").cumcount()
+    break_numbers = (breaks.merge(days_by_symbol, on=["symbol", "day"], how="inner")[["symbol", "day_number"]]
+                     .rename(columns={"day_number": "break_number"}))
+    joined = days_by_symbol.merge(break_numbers, on="symbol")
+    # 기준 변경일부터 window 거래일 동안
+    in_window = ((joined["day_number"] >= joined["break_number"])
+                 & (joined["day_number"] < joined["break_number"] + window))
+    return joined.loc[in_window, ["symbol", "day"]].drop_duplicates().reset_index(drop=True)
 
 
 def mask_prev_day_features(features: pd.DataFrame, affected: pd.DataFrame,
@@ -65,8 +73,8 @@ def mask_prev_day_features(features: pd.DataFrame, affected: pd.DataFrame,
     out = features.copy()
     if affected.empty:
         return out
-    key = pd.MultiIndex.from_frame(affected.assign(day=pd.to_datetime(affected["day"]))[["symbol", "day"]])
-    rows = pd.MultiIndex.from_arrays([out["symbol"], pd.to_datetime(out["day"])]).isin(key)
-    cols = [c for c in columns if c in out.columns]
-    out.loc[rows, cols] = np.nan
+    affected_keys = pd.MultiIndex.from_frame(affected.assign(day=pd.to_datetime(affected["day"]))[["symbol", "day"]])
+    is_affected = pd.MultiIndex.from_arrays([out["symbol"], pd.to_datetime(out["day"])]).isin(affected_keys)
+    present = [column for column in columns if column in out.columns]
+    out.loc[is_affected, present] = np.nan
     return out

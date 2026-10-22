@@ -142,3 +142,16 @@ def test_split_masks_prev_day_features(data) -> None:
     b_after = ds[(ds["symbol"] == "B00002") & (pd.to_datetime(ds["day"]) >= split_day)]
     assert b_after.empty  # 창 동안 daily_atr 이 없어 라벨이 만들어지지 않는다
     assert len(ds[ds["symbol"] == "C00003"]) > 0
+
+
+def test_liquidity_filter_uses_decision_bar_not_entry_bar(data) -> None:
+    """체결 가능성 필터가 결정 시점에 모르는 진입 분봉 거래량에 의존하지 않는지 (표본 선택 누출 검사)."""
+    bars, daily, monthly = data
+    base, _ = _build(bars, daily, monthly)
+    # 표본 시점(bar_idx+1 이 5의 배수)의 바로 다음 분봉 = 진입 분봉 거래량만 0 으로 바꾼다
+    thin = bars.copy()
+    entry_bar = (thin["bar_idx"] % 5 == 0) & (thin["bar_idx"] > 0)
+    thin.loc[entry_bar, "volume"] = 0
+    changed, _ = _build(thin, daily, monthly)
+    key = ["symbol", "end_ts"]
+    assert set(map(tuple, base[key].to_numpy())) == set(map(tuple, changed[key].to_numpy()))

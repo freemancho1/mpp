@@ -40,44 +40,53 @@ def build_bars(
     출력: BAR_COLUMNS DataFrame (분봉 수 = 접속매매 분 수). 가격 원, 수량 주, value 원, ts epoch ns
       bid1/ask1/bid_qty/ask_qty 는 끝 시각 이전 마지막 호가 스냅샷 (10단계 잔량 합). 없으면 NaN
     """
+    # 접속매매 구간 [09:00, 15:20) 을 1분 칸으로 나눈다
     open_ns = to_epoch_ns(calendar.session_open(day))
     auction_ns = to_epoch_ns(calendar.closing_auction_start(day))
     n_bars = (auction_ns - open_ns) // _MIN_NS
     start = open_ns + np.arange(n_bars, dtype=np.int64) * _MIN_NS
     end = start + _MIN_NS
 
-    t = ticks[(ticks["ts"] >= open_ns) & (ticks["ts"] < auction_ns)]
-    idx = ((t["ts"].to_numpy() - open_ns) // _MIN_NS).astype(np.int64)
-    price = t["price"].to_numpy(dtype=np.int64)
-    qty = t["qty"].to_numpy(dtype=np.int64)
-    side = t["side"].to_numpy()
+    # 접속매매 구간 체결만 (09:00:00 시가 단일가는 포함, 15:30 종가 단일가는 제외)
+    session_ticks = ticks[(ticks["ts"] >= open_ns) & (ticks["ts"] < auction_ns)]
+    bar_index = ((session_ticks["ts"].to_numpy() - open_ns) // _MIN_NS).astype(np.int64)
+    price = session_ticks["price"].to_numpy(dtype=np.int64)
+    qty = session_ticks["qty"].to_numpy(dtype=np.int64)
+    side = session_ticks["side"].to_numpy()
 
-    g = pd.DataFrame({"i": idx, "p": price, "q": qty, "v": price * qty,
-                      "b": np.where(side > 0, qty, 0), "s": np.where(side < 0, qty, 0)})
-    agg = g.groupby("i").agg(open=("p", "first"), high=("p", "max"), low=("p", "min"), close=("p", "last"),
-                             volume=("q", "sum"), value=("v", "sum"), n_trades=("p", "size"),
-                             buy_vol=("b", "sum"), sell_vol=("s", "sum"))
-    bars = agg.reindex(np.arange(n_bars))
+    # 체결 하나하나를 칸별로 모은다: OHLC, 거래량, 거래대금, 체결 수, 매수·매도 주도 체결량
+    trades = pd.DataFrame({"bar": bar_index, "price": price, "qty": qty, "value": price * qty,
+                           "buy_qty": np.where(side > 0, qty, 0), "sell_qty": np.where(side < 0, qty, 0)})
+    per_bar = trades.groupby("bar").agg(open=("price", "first"), high=("price", "max"), low=("price", "min"),
+                                        close=("price", "last"), volume=("qty", "sum"), value=("value", "sum"),
+                                        n_trades=("price", "size"), buy_vol=("buy_qty", "sum"),
+                                        sell_vol=("sell_qty", "sum"))
+    bars = per_bar.reindex(np.arange(n_bars))
+    # 빈 분: 직전 종가로 채운다
     bars["close"] = bars["close"].ffill()
+    # 장 초반 첫 체결 전 칸은 채울 직전 값이 없어 첫 종가로 채운다
+    # (주의: 뒤의 값으로 앞을 채우는 것이라 엄밀히는 미래 정보다. 가상 데이터는 09:00 시가 체결이 항상 있어
+    #  실제로는 쓰이지 않는다. KIS 분봉 로더(minute_bars)는 이런 종목·날짜를 빼는 쪽을 택했다)
     first_close = bars["close"].dropna()
-    fill0 = float(first_close.iloc[0]) if len(first_close) else np.nan
-    bars["close"] = bars["close"].fillna(fill0)
-    for col in ("open", "high", "low"):
-        bars[col] = bars[col].fillna(bars["close"])
-    for col in ("volume", "value", "n_trades", "buy_vol", "sell_vol"):
-        bars[col] = bars[col].fillna(0)
+    first_close_value = float(first_close.iloc[0]) if len(first_close) else np.nan
+    bars["close"] = bars["close"].fillna(first_close_value)
+    for column in ("open", "high", "low"):
+        bars[column] = bars[column].fillna(bars["close"])
+    for column in ("volume", "value", "n_trades", "buy_vol", "sell_vol"):
+        bars[column] = bars[column].fillna(0)
 
-    # 호가: 끝 시각 이전 마지막 스냅샷
-    bid_qty_cols = [c for c in book.columns if c.startswith("bid_qty_")]
-    ask_qty_cols = [c for c in book.columns if c.startswith("ask_qty_")]
-    bts = book["ts"].to_numpy(dtype=np.int64)
-    pos = np.searchsorted(bts, end, side="left") - 1  # ts < end 인 마지막 행
-    ok = pos >= 0
-    safe = np.where(ok, pos, 0)
-    bid1 = np.where(ok, book["bid_px_1"].to_numpy()[safe], np.nan)
-    ask1 = np.where(ok, book["ask_px_1"].to_numpy()[safe], np.nan)
-    bq = np.where(ok, book[bid_qty_cols].to_numpy().sum(axis=1)[safe], np.nan)
-    aq = np.where(ok, book[ask_qty_cols].to_numpy().sum(axis=1)[safe], np.nan)
+    # 호가: 각 칸 끝 시각 "이전"의 마지막 스냅샷 (끝 시각 정각 스냅샷은 다음 칸 정보라 쓰지 않는다)
+    bid_qty_columns = [column for column in book.columns if column.startswith("bid_qty_")]
+    ask_qty_columns = [column for column in book.columns if column.startswith("ask_qty_")]
+    book_ts = book["ts"].to_numpy(dtype=np.int64)
+    snapshot_position = np.searchsorted(book_ts, end, side="left") - 1  # ts < end 인 마지막 행
+    has_snapshot = snapshot_position >= 0
+    safe_position = np.where(has_snapshot, snapshot_position, 0)
+    bid1 = np.where(has_snapshot, book["bid_px_1"].to_numpy()[safe_position], np.nan)
+    ask1 = np.where(has_snapshot, book["ask_px_1"].to_numpy()[safe_position], np.nan)
+    # 10단계 잔량 합
+    bid_qty_total = np.where(has_snapshot, book[bid_qty_columns].to_numpy().sum(axis=1)[safe_position], np.nan)
+    ask_qty_total = np.where(has_snapshot, book[ask_qty_columns].to_numpy().sum(axis=1)[safe_position], np.nan)
 
     out = pd.DataFrame({
         "symbol": symbol,
@@ -86,11 +95,11 @@ def build_bars(
         "start_ts": start,
         "end_ts": end,
     })
-    for col in ("open", "high", "low", "close", "volume", "value", "n_trades", "buy_vol", "sell_vol"):
-        out[col] = bars[col].to_numpy()
-    out["bid1"], out["ask1"], out["bid_qty"], out["ask_qty"] = bid1, ask1, bq, aq
-    for col in ("open", "high", "low", "close", "volume", "value", "n_trades", "buy_vol", "sell_vol"):
-        out[col] = out[col].astype(np.int64)
+    for column in ("open", "high", "low", "close", "volume", "value", "n_trades", "buy_vol", "sell_vol"):
+        out[column] = bars[column].to_numpy()
+    out["bid1"], out["ask1"], out["bid_qty"], out["ask_qty"] = bid1, ask1, bid_qty_total, ask_qty_total
+    for column in ("open", "high", "low", "close", "volume", "value", "n_trades", "buy_vol", "sell_vol"):
+        out[column] = out[column].astype(np.int64)
     return out[BAR_COLUMNS]
 
 
@@ -99,14 +108,14 @@ def daily_summary(ticks: pd.DataFrame, symbol: str, day: dt.date) -> dict[str, o
 
     이 값은 장 마감 후에 확정되므로 다음 거래일 피처로만 쓴다.
     """
-    p = ticks["price"].to_numpy()
+    prices = ticks["price"].to_numpy()
     return {
         "symbol": symbol,
         "day": pd.Timestamp(day),
-        "open": int(p[0]),
-        "high": int(p.max()),
-        "low": int(p.min()),
-        "close": int(p[-1]),
+        "open": int(prices[0]),
+        "high": int(prices.max()),
+        "low": int(prices.min()),
+        "close": int(prices[-1]),   # 마지막 체결 = 15:30 종가 단일가
         "volume": int(ticks["qty"].sum()),
     }
 
