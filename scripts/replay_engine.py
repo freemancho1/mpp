@@ -26,7 +26,8 @@ def main() -> None:
     args = ap.parse_args()
     setup_logging("replay")
     day = dt.date.fromisoformat(args.day) if args.day else None
-    print(json.dumps(run_replay(args.variant, args.version, day, speed=args.speed, n_days=args.days), ensure_ascii=False, indent=1))
+    summary = run_replay(args.variant, args.version, day, speed=args.speed, n_days=args.days)
+    print(json.dumps(summary, ensure_ascii=False, indent=1))
 
 
 if __name__ == "__main__":

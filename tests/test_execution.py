@@ -292,7 +292,7 @@ def test_market_buy_fills_with_slippage_and_costs() -> None:
     b = _broker()
     o = _submit(b, _order(qty=10))
     assert o.status == OrderStatus.ACCEPTED
-    exes = b.on_trade("005930", T(10, 0, 1), 61200, 1000, 1)
+    exes = b.on_market_trade("005930", T(10, 0, 1), 61200, 1000, 1)
     assert [e.price for e in exes] == [61300] and o.status == OrderStatus.FILLED
     assert b.cash_now == 10_000_000 - 613000 - 91
     pos = b.position("005930")
@@ -302,19 +302,19 @@ def test_market_buy_fills_with_slippage_and_costs() -> None:
 def test_participation_creates_partial_fills() -> None:
     b = _broker()
     o = _submit(b, _order(qty=10))
-    b.on_trade("005930", T(10, 0, 1), 61200, 20, 1)     # 20 × 0.2 = 4주
+    b.on_market_trade("005930", T(10, 0, 1), 61200, 20, 1)     # 20 × 0.2 = 4주
     assert o.status == OrderStatus.PARTIALLY_FILLED and o.filled_qty == 4
-    b.on_trade("005930", T(10, 0, 2), 61200, 3, -1)     # max(1, 0) = 1주
+    b.on_market_trade("005930", T(10, 0, 2), 61200, 3, -1)     # max(1, 0) = 1주
     assert o.filled_qty == 5
-    b.on_trade("005930", T(10, 0, 3), 61200, 1000, 1)
+    b.on_market_trade("005930", T(10, 0, 3), 61200, 1000, 1)
     assert o.status == OrderStatus.FILLED
 
 
 def test_limit_orders() -> None:
     b = _broker()
     o = _submit(b, _order(qty=5, order_type="limit", limit_price=61000))
-    assert not b.on_trade("005930", T(10, 0, 1), 61100, 1000, 1)
-    b.on_trade("005930", T(10, 0, 2), 61000, 1000, -1)
+    assert not b.on_market_trade("005930", T(10, 0, 1), 61100, 1000, 1)
+    b.on_market_trade("005930", T(10, 0, 2), 61000, 1000, -1)
     assert o.status == OrderStatus.FILLED and o.executions[0].price == 61000
 
 
@@ -322,12 +322,12 @@ def test_buy_not_filled_at_upper_limit_and_sell_not_at_lower() -> None:
     b = _broker()
     lower, upper = b.limits("005930")
     o = _submit(b, _order(qty=5))
-    assert not b.on_trade("005930", T(10, 0, 1), upper, 1000, 1)
+    assert not b.on_market_trade("005930", T(10, 0, 1), upper, 1000, 1)
     assert o.status == OrderStatus.ACCEPTED
-    b.on_trade("005930", T(10, 0, 2), 61200, 1000, 1)
+    b.on_market_trade("005930", T(10, 0, 2), 61200, 1000, 1)
     s = _submit(b, _order(qty=5, side="sell"))
-    assert not b.on_trade("005930", T(10, 0, 3), lower, 1000, -1)
-    b.on_trade("005930", T(10, 0, 4), 61200, 1000, -1)
+    assert not b.on_market_trade("005930", T(10, 0, 3), lower, 1000, -1)
+    b.on_market_trade("005930", T(10, 0, 4), 61200, 1000, -1)
     assert s.status == OrderStatus.FILLED and s.executions[0].price == 61100
 
 
@@ -336,16 +336,16 @@ def test_auction_fills_market_orders_only_at_single_price() -> None:
     b = _broker()
     lim = _submit(b, _order(qty=1, order_type="limit", limit_price=61500))
     mkt = _submit(b, _order(qty=3))
-    b.on_trade("005930", T(15, 30), 61200, 1000, 0)
+    b.on_market_trade("005930", T(15, 30), 61200, 1000, 0)
     assert lim.status == OrderStatus.ACCEPTED
     assert mkt.status == OrderStatus.FILLED and mkt.executions[0].price == 61200
     # 종가 단일가에서 남은 청산 수량이 체결된다 (수량 상한은 접속매매와 같음: 10주 × 0.2 = 2주)
     s = _submit(b, _order(qty=3, side="sell"))
-    b.on_trade("005930", T(15, 30), 61300, 10, 0)
+    b.on_market_trade("005930", T(15, 30), 61300, 10, 0)
     assert s.status == OrderStatus.PARTIALLY_FILLED and s.filled_qty == 2 and s.executions[0].price == 61300
     # 하한가 단일가에서는 매도가 체결되지 않는다
     lower, _ = b.limits("005930")
-    assert not b.on_trade("005930", T(15, 30), lower, 1000, 0)
+    assert not b.on_market_trade("005930", T(15, 30), lower, 1000, 0)
 
 
 def test_rejections() -> None:
@@ -363,9 +363,9 @@ def test_round_trip_realized_pnl_matches_costs() -> None:
 
     b = _broker()
     _submit(b, _order(qty=10))
-    b.on_trade("005930", T(10, 0, 1), 61200, 1000, 1)           # 61300 매수
+    b.on_market_trade("005930", T(10, 0, 1), 61200, 1000, 1)           # 61300 매수
     _submit(b, _order(qty=10, side="sell"))
-    b.on_trade("005930", T(10, 5), 61700, 1000, 1)              # 61600 매도
+    b.on_market_trade("005930", T(10, 5), 61700, 1000, 1)              # 61600 매도
     pos = b.position("005930")
     assert pos.qty == 0 and pos.cost == 0
     assert pos.realized == round_trip(61300, 61600, 10, COSTS).net_pnl
@@ -375,10 +375,10 @@ def test_round_trip_realized_pnl_matches_costs() -> None:
 def test_cancel_removes_open_order() -> None:
     b = _broker()
     o = _submit(b, _order(qty=10))
-    b.on_trade("005930", T(10, 0, 1), 61200, 10, 1)
+    b.on_market_trade("005930", T(10, 0, 1), 61200, 10, 1)
     asyncio.run(b.cancel(o.order_id, T(10, 1)))
     assert o.status == OrderStatus.CANCELED and not b.open_orders()
-    assert not b.on_trade("005930", T(10, 2), 61200, 1000, 1)
+    assert not b.on_market_trade("005930", T(10, 2), 61200, 1000, 1)
 
 
 def test_fill_callback_called() -> None:
@@ -386,7 +386,7 @@ def test_fill_callback_called() -> None:
     seen: list[tuple[str, int]] = []
     b.on_fill(lambda o, e: seen.append((o.order_id, e.qty)))
     o = _submit(b, _order(qty=3))
-    b.on_trade("005930", T(10, 0, 1), 61200, 1000, 1)
+    b.on_market_trade("005930", T(10, 0, 1), 61200, 1000, 1)
     assert seen == [(o.order_id, 3)]
 
 

@@ -313,7 +313,8 @@ def generate(
     symbol_rngs = {symbol: np.random.default_rng([cfg.seed, zlib.crc32(symbol.encode())]) for symbol in symbols}
     # 첫날 전일 종가 = 설정 시작가 (호가단위에 맞춤). 다음 날부터는 생성된 종가를 이어 쓴다
     prev_close = {symbol: cfg.initial_price.get(symbol, cfg.default_initial_price) for symbol in symbols}
-    prev_close = {symbol: round_to_tick(price, costs.tick_size_table, "nearest") for symbol, price in prev_close.items()}
+    prev_close = {symbol: round_to_tick(price, costs.tick_size_table, "nearest")
+                  for symbol, price in prev_close.items()}
     for day in days:
         for symbol in symbols:
             synthetic_day = generate_day(symbol_rngs[symbol], symbol, day, prev_close[symbol], cfg, costs, calendar)

@@ -44,8 +44,11 @@ def main() -> None:
     symbols_by_day = {day: storage.date_symbols(base, day) for day in days}
     wanted = set(target)
     # 완료된 날 = 대상 종목이 모두 "저장됨" 또는 "빈 결과로 기록됨" 인 날
+    empty_by_day: dict = {}
+    for symbol, empty_day in empty:
+        empty_by_day.setdefault(empty_day, set()).add(symbol)
     complete = [day for day in days
-                if wanted and wanted <= symbols_by_day[day] | {symbol for symbol, empty_day in empty if empty_day == day}]
+                if wanted and wanted <= symbols_by_day[day] | empty_by_day.get(day, set())]
     print(f"분봉: 날짜 {len(days)}일 ({days[0]} ~ {days[-1]}), 빈 결과 기록 {len(empty)}건")
     if wanted:
         print(f"  합집합 기준 완료 {len(complete)}일, 진행 중 {len(days) - len(complete)}일")

@@ -39,12 +39,15 @@ CANCEL_CHECKS = 5
 def _mask(value: Any, secrets: set[str]) -> Any:
     """응답 안의 계좌번호 등 민감 값을 가린다."""
     if isinstance(value, dict):
-        return {k: ("***" if k.upper() in ("CANO", "ACNT_PRDT_CD") else _mask(v, secrets)) for k, v in value.items()}
+        # 계좌 필드는 값과 상관없이 가린다
+        return {key: ("***" if key.upper() in ("CANO", "ACNT_PRDT_CD") else _mask(item, secrets))
+                for key, item in value.items()}
     if isinstance(value, list):
-        return [_mask(v, secrets) for v in value]
+        return [_mask(item, secrets) for item in value]
     if isinstance(value, str):
-        for s in secrets:
-            value = value.replace(s, "***")
+        # 문자열 안에 계좌번호·키가 섞여 있어도 가린다
+        for secret in secrets:
+            value = value.replace(secret, "***")
     return value
 
 
@@ -113,10 +116,10 @@ def main() -> None:
         broker = KisBroker(client, load_costs())
         order = asyncio.run(run(broker, client, args.symbol, log))
 
-    secrets = {s for s in (creds.account_no, creds.app_key, creds.app_secret) if s}
-    out = FIXTURE_DIR / f"paper_order_{now.date():%Y%m%d}.json"
-    out.write_text(json.dumps(_mask(captured, secrets), ensure_ascii=False, indent=1), encoding="utf-8")
-    log.info("응답 %d건 저장: %s (%.1f초)", len(captured), out, time.monotonic() - started)
+    secrets = {secret for secret in (creds.account_no, creds.app_key, creds.app_secret) if secret}
+    fixture_path = FIXTURE_DIR / f"paper_order_{now.date():%Y%m%d}.json"
+    fixture_path.write_text(json.dumps(_mask(captured, secrets), ensure_ascii=False, indent=1), encoding="utf-8")
+    log.info("응답 %d건 저장: %s (%.1f초)", len(captured), fixture_path, time.monotonic() - started)
     if order.status != OrderStatus.CANCELED:
         sys.exit(f"취소로 끝나지 않았다: {order.status.value} (모의 계좌 주문을 HTS/앱에서 확인)")
 

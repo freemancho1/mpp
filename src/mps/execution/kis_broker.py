@@ -56,20 +56,20 @@ def load_order_settings(mode: str, config_dir: Path | None = None) -> KisOrderSe
     data = read_config("kis.yaml", config_dir)
     try:
         orders = data["orders"]
-        tr = dict(orders["tr_ids"].get(mode) or {})
+        tr_ids = dict(orders["tr_ids"].get(mode) or {})
         poll = float(orders["poll_interval_seconds"])
     except KeyError as e:
         raise ConfigError(f"kis.yaml orders 에 필수 항목이 없습니다: {e}") from e
-    missing = [k for k in _TR_KEYS if not tr.get(k)]
+    missing = [key for key in _TR_KEYS if not tr_ids.get(key)]
     if missing:
         raise ConfigError(f"kis.yaml orders.tr_ids.{mode} 에 없는 항목: {missing}")
     if poll <= 0:
         raise ConfigError("poll_interval_seconds 는 양수여야 합니다")
-    return KisOrderSettings(tr_ids={k: str(tr[k]) for k in _TR_KEYS}, poll_interval_seconds=poll)
+    return KisOrderSettings(tr_ids={key: str(tr_ids[key]) for key in _TR_KEYS}, poll_interval_seconds=poll)
 
 
 @dataclass
-class _KisRef:
+class KisOrderRef:
     """KIS 쪽 주문 식별자. orgno: 주문조직번호(KRX_FWDG_ORD_ORGNO), odno: 주문번호."""
 
     orgno: str
@@ -101,7 +101,7 @@ class KisBroker(Broker):
         self._clock = clock
         self._lock = asyncio.Lock()
         self._orders: dict[str, Order] = {}
-        self._refs: dict[str, _KisRef] = {}
+        self._refs: dict[str, KisOrderRef] = {}
         self._open: list[str] = []
         self._limits: dict[str, tuple[int, int]] = {}
         self._callbacks: list[FillCallback] = []
@@ -141,7 +141,7 @@ class KisBroker(Broker):
         self._callbacks.append(callback)
 
     def off_fill(self, callback: FillCallback) -> None:
-        self._callbacks = [c for c in self._callbacks if c != callback]
+        self._callbacks = [registered for registered in self._callbacks if registered != callback]
 
     async def submit(self, order: Order, now: dt.datetime) -> Order:
         """현금 주문을 보낸다. 반환 상태는 ACCEPTED 또는 REJECTED."""
@@ -158,7 +158,7 @@ class KisBroker(Broker):
             "ORD_UNPR": str(order.limit_price or 0),
         }
         try:
-            resp = await self._post(ORDER_CASH_PATH, order.side, body)
+            response = await self._post(ORDER_CASH_PATH, order.side, body)
         except KisOrderUnknownError as e:
             log.warning("%s 주문 결과 불명 (%s), 주문체결 조회로 확인", order.order_id, e)
             row = await self._find_unknown(order, now)
@@ -167,14 +167,16 @@ class KisBroker(Broker):
                 log.error("%s 결과 불명 주문이 조회에 없어 거부로 처리. 다음 조회에서 모르는 주문이 보이면 경고한다",
                           order.order_id)
                 return order
-            self._refs[order.order_id] = _KisRef(str(row.get("ord_gno_brno", "")), str(row["odno"]))
+            self._refs[order.order_id] = KisOrderRef(str(row.get("ord_gno_brno", "")), str(row["odno"]))
         except KisApiError as e:
             order.reject(f"kis:{e.code}", now)
             log.warning("%s KIS 주문 거부: %s", order.order_id, e)
             return order
         else:
-            out = resp.body.get("output") or {}
-            self._refs[order.order_id] = _KisRef(str(out.get("KRX_FWDG_ORD_ORGNO", "")), str(out.get("ODNO", "")))
+            output = response.body.get("output") or {}
+            # 접수 응답의 주문조직번호·주문번호: 취소·체결 조회에 필요하다
+            self._refs[order.order_id] = KisOrderRef(str(output.get("KRX_FWDG_ORD_ORGNO", "")),
+                                                     str(output.get("ODNO", "")))
         order.accept(now)
         self._open.append(order.order_id)
         return order
@@ -211,28 +213,29 @@ class KisBroker(Broker):
 
     async def positions(self) -> dict[str, Position]:
         """잔고 조회. cost 는 KIS 매입금액(원, 수수료 제외)이다."""
-        out: dict[str, Position] = {}
+        positions: dict[str, Position] = {}
         for row in await self._paged(BALANCE_PATH, "balance", {
             **self._account(), "AFHR_FLPR_YN": "N", "OFL_YN": "", "INQR_DVSN": "02", "UNPR_DVSN": "01",
             "FUND_STTL_ICLD_YN": "N", "FNCG_AMT_AUTO_RDPT_YN": "N", "PRCS_DVSN": "00",
         }, "output1"):
             qty = _int(row, "hldg_qty")
             if qty > 0:
-                out[str(row["pdno"])] = Position(str(row["pdno"]), qty=qty, cost=_int(row, "pchs_amt"))
-        return out
+                positions[str(row["pdno"])] = Position(str(row["pdno"]), qty=qty, cost=_int(row, "pchs_amt"))
+        return positions
 
     async def cash(self) -> int:
         """주문 가능 현금 (원, 매수 가능 조회의 ord_psbl_cash)."""
-        resp = await self._get(PSBL_ORDER_PATH, "psbl_order", {
+        response = await self._get(PSBL_ORDER_PATH, "psbl_order", {
             **self._account(), "PDNO": "", "ORD_UNPR": "0", "ORD_DVSN": "01",
             "CMA_EVLU_AMT_ICLD_YN": "N", "OVRS_ICLD_YN": "N",
         })
-        return _int(resp.body.get("output") or {}, "ord_psbl_cash")
+        return _int(response.body.get("output") or {}, "ord_psbl_cash")
 
     # ----- 체결 확인 -----
 
     def open_orders(self, symbol: str | None = None) -> list[Order]:
-        return [self._orders[i] for i in self._open if symbol is None or self._orders[i].symbol == symbol]
+        return [self._orders[order_id] for order_id in self._open
+                if symbol is None or self._orders[order_id].symbol == symbol]
 
     async def poll(self, now: dt.datetime | None = None) -> list[Execution]:
         """오늘 주문체결 조회로 미체결 주문의 체결·취소·거부를 반영한다. 반환: 새로 생긴 체결 목록.
@@ -243,50 +246,58 @@ class KisBroker(Broker):
             return []
         now = now or self._clock()
         rows = await self._daily_rows(to_kst(now).date())
-        by_odno = {str(r.get("odno", "")): r for r in rows}
-        known = {ref.odno for ref in self._refs.values()}
-        for r in rows:
-            if str(r.get("odno", "")) not in known and not str(r.get("orgn_odno", "")).strip():
-                log.warning("브로커가 모르는 KIS 주문이 있습니다: odno=%s pdno=%s", r.get("odno"), r.get("pdno"))
-        canceled = {str(r.get("orgn_odno", "")) for r in rows
-                    if str(r.get("cncl_yn", "")).upper() == "Y" and _int(r, "tot_ccld_qty") > 0}
-        done: list[Execution] = []
-        for oid in list(self._open):
-            order = self._orders[oid]
-            ref = self._refs[oid]
-            row = by_odno.get(ref.odno)
+        # KIS 주문번호 → 그 주문의 조회 행
+        row_by_odno = {str(row.get("odno", "")): row for row in rows}
+        # 우리가 낸 적 없는 원주문이 있으면 알린다 (결과 불명 주문이 뒤늦게 접수된 경우 등)
+        known_odnos = {ref.odno for ref in self._refs.values()}
+        for row in rows:
+            if str(row.get("odno", "")) not in known_odnos and not str(row.get("orgn_odno", "")).strip():
+                log.warning("브로커가 모르는 KIS 주문이 있습니다: odno=%s pdno=%s", row.get("odno"), row.get("pdno"))
+        # 취소 주문 행(cncl_yn=Y)이 확인된 원주문 번호들 (실서버 응답 형식은 아직 미검증)
+        canceled_odnos = {str(row.get("orgn_odno", "")) for row in rows
+                          if str(row.get("cncl_yn", "")).upper() == "Y" and _int(row, "tot_ccld_qty") > 0}
+        new_executions: list[Execution] = []
+        for order_id in list(self._open):
+            order = self._orders[order_id]
+            ref = self._refs[order_id]
+            row = row_by_odno.get(ref.odno)
             if row is None:
                 continue
-            exe = self._apply_row(order, row, now)
-            if exe is not None:
-                done.append(exe)
+            # 1) 누적 체결수량이 늘었으면 체결로 반영 (취소·거부 판정보다 먼저: 체결분은 남아야 한다)
+            execution = self._apply_row(order, row, now)
+            if execution is not None:
+                new_executions.append(execution)
+            # 2) 남은 수량이 거부·취소됐는지
             if not order.is_terminal:
                 if _int(row, "rjct_qty") > 0 and order.filled_qty == 0:
                     order.reject("kis:rejected_after_accept", now)
-                elif _int(row, "cncl_cfrm_qty") > 0 or ref.odno in canceled:
+                elif _int(row, "cncl_cfrm_qty") > 0 or ref.odno in canceled_odnos:
                     order.cancel(now)
             if order.is_terminal:
-                self._open.remove(oid)
-        return done
+                self._open.remove(order_id)
+        return new_executions
 
     def _apply_row(self, order: Order, row: Mapping[str, Any], now: dt.datetime) -> Execution | None:
         """누적 체결수량(tot_ccld_qty)이 늘었으면 그만큼을 체결 1건으로 반영한다.
 
         체결가 = (누적 체결금액 − 이미 반영한 체결금액) / 늘어난 수량. 누적 체결금액이 없으면 평균가(avg_prvs) × 누적수량.
         """
-        total = _int(row, "tot_ccld_qty")
-        delta = total - order.filled_qty
-        if delta <= 0:
+        total_filled = _int(row, "tot_ccld_qty")
+        # 이번 조회에서 새로 체결된 수량 = KIS 누적 체결수량 − 이미 반영한 수량
+        new_qty = total_filled - order.filled_qty
+        if new_qty <= 0:
             return None
-        amount = _int(row, "tot_ccld_amt") or round(float(row.get("avg_prvs") or 0) * total)
-        prev = sum(e.price * e.qty for e in order.executions)
-        price = round((amount - prev) / delta)
-        f = fill_cost(order.side, price, delta, self.costs)
-        exe = Execution(ts=now, price=price, qty=delta, commission=f.commission, tax=f.tax)
-        order.fill(exe)
-        for cb in self._callbacks:
-            cb(order, exe)
-        return exe
+        # 새 체결분의 가격 = (누적 체결금액 − 이미 반영한 체결금액) ÷ 새 수량
+        total_amount = _int(row, "tot_ccld_amt") or round(float(row.get("avg_prvs") or 0) * total_filled)
+        applied_amount = sum(execution.price * execution.qty for execution in order.executions)
+        price = round((total_amount - applied_amount) / new_qty)
+        # 수수료·세금은 KIS 값이 아니라 공통 비용 규칙으로 (원장·백테스트와 같은 계산)
+        fill = fill_cost(order.side, price, new_qty, self.costs)
+        execution = Execution(ts=now, price=price, qty=new_qty, commission=fill.commission, tax=fill.tax)
+        order.fill(execution)
+        for callback in self._callbacks:
+            callback(order, execution)
+        return execution
 
     async def _daily_rows(self, day: dt.date) -> list[dict[str, Any]]:
         d = day.strftime("%Y%m%d")
@@ -298,30 +309,32 @@ class KisBroker(Broker):
     async def _paged(self, path: str, tr_key: str, params: Mapping[str, str], key: str) -> list[dict[str, Any]]:
         """연속 조회(tr_cont M/F)를 따라가며 key 목록을 모은다."""
         rows: list[dict[str, Any]] = []
-        p = {**params, "CTX_AREA_FK100": "", "CTX_AREA_NK100": ""}
+        page_params = {**params, "CTX_AREA_FK100": "", "CTX_AREA_NK100": ""}
         tr_cont = ""
         for _ in range(_MAX_PAGES):
-            resp = await self._get(path, tr_key, p, tr_cont)
-            rows.extend(r for r in (resp.body.get(key) or []) if r)
-            if resp.tr_cont not in ("M", "F"):
+            response = await self._get(path, tr_key, page_params, tr_cont)
+            rows.extend(row for row in (response.body.get(key) or []) if row)
+            # tr_cont M/F = 다음 페이지 있음. 그 밖이면 끝
+            if response.tr_cont not in ("M", "F"):
                 break
-            p = {**p, "CTX_AREA_FK100": str(resp.body.get("ctx_area_fk100", "")),
-                 "CTX_AREA_NK100": str(resp.body.get("ctx_area_nk100", ""))}
+            # 다음 페이지 요청에는 이번 응답의 연속 조회 키를 넣는다
+            page_params = {**page_params, "CTX_AREA_FK100": str(response.body.get("ctx_area_fk100", "")),
+                           "CTX_AREA_NK100": str(response.body.get("ctx_area_nk100", ""))}
             tr_cont = "N"
         return rows
 
     async def _find_unknown(self, order: Order, now: dt.datetime) -> dict[str, Any] | None:
         """결과 불명 주문을 오늘 주문체결 조회에서 찾는다: 모르는 주문번호 중 종목·방향·수량·가격이 같은 것."""
         known = {ref.odno for ref in self._refs.values()}
-        hits = [r for r in await self._daily_rows(to_kst(now).date())
-                if str(r.get("odno", "")) not in known
-                and str(r.get("pdno", "")) == order.symbol
-                and str(r.get("sll_buy_dvsn_cd", "")) == _SIDE_CODE[order.side]
-                and _int(r, "ord_qty") == order.qty
-                and _int(r, "ord_unpr") == (order.limit_price or 0)]
-        if len(hits) > 1:
-            log.error("%s 결과 불명 주문 후보가 %d건, 가장 늦은 것을 고른다", order.order_id, len(hits))
-        return max(hits, key=lambda r: str(r.get("ord_tmd", ""))) if hits else None
+        matches = [row for row in await self._daily_rows(to_kst(now).date())
+                   if str(row.get("odno", "")) not in known
+                   and str(row.get("pdno", "")) == order.symbol
+                   and str(row.get("sll_buy_dvsn_cd", "")) == _SIDE_CODE[order.side]
+                   and _int(row, "ord_qty") == order.qty
+                   and _int(row, "ord_unpr") == (order.limit_price or 0)]
+        if len(matches) > 1:
+            log.error("%s 결과 불명 주문 후보가 %d건, 가장 늦은 것을 고른다", order.order_id, len(matches))
+        return max(matches, key=lambda row: str(row.get("ord_tmd", ""))) if matches else None
 
     # ----- 검증 -----
 

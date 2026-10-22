@@ -94,7 +94,8 @@ class Ledger:
     def record_execution(self, order_id: str, exe: Execution) -> None:
         with self.conn:
             self.conn.execute(
-                "INSERT INTO executions (order_id, ts, ts_ns, price, qty, commission, tax) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO executions (order_id, ts, ts_ns, price, qty, commission, tax)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (order_id, _iso(exe.ts), to_epoch_ns(exe.ts), exe.price, exe.qty, exe.commission, exe.tax))
 
     def record_trade(self, symbol: str, setup: str, entry_ts: dt.datetime, exit_ts: dt.datetime, qty: int,
@@ -112,32 +113,36 @@ class Ledger:
               "realized_mark": int})
         """
         with self.conn:
-            for s in symbols:
-                c = carry.get(s)
-                plan = json.dumps(c["plan"]) if c else None
-                entry = json.dumps(c["entry"], default=_iso_default, ensure_ascii=False) if c else None
-                mark = int(c["realized_mark"]) if c else 0  # type: ignore[call-overload]
+            for symbol in symbols:
+                carried = carry.get(symbol)
+                # 보유가 없으면 plan/entry 를 NULL 로 남겨 "그날 마감 기준 보유 없음" 을 기록한다
+                plan = json.dumps(carried["plan"]) if carried else None
+                entry = json.dumps(carried["entry"], default=_iso_default, ensure_ascii=False) if carried else None
+                realized_mark = int(carried["realized_mark"]) if carried else 0  # type: ignore[call-overload]
+                # 같은 날을 다시 저장하면 그 날 줄만 바꾼다 (재실행 대비)
                 self.conn.execute("INSERT OR REPLACE INTO carry VALUES (?, ?, ?, ?, ?)",
-                                  (day.isoformat(), s, plan, entry, mark))
+                                  (day.isoformat(), symbol, plan, entry, realized_mark))
 
     def load_carry(self, before: dt.date | None = None) -> tuple[dt.date | None, dict[str, dict[str, object]]]:
         """가장 최근(before 가 있으면 그 날 이전) 장 마감 기준 이월 상태. 출력: (기준일 또는 None, 종목 → 상태)."""
-        q = "SELECT MAX(day) FROM carry" + (" WHERE day < ?" if before else "")
-        row = self.conn.execute(q, (before.isoformat(),) if before else ()).fetchone()
+        # 가장 최근 기준일 (before 가 있으면 그 날보다 앞선 날 중에서)
+        query = "SELECT MAX(day) FROM carry" + (" WHERE day < ?" if before else "")
+        row = self.conn.execute(query, (before.isoformat(),) if before else ()).fetchone()
         if row is None or row[0] is None:
             return None, {}
         day = dt.date.fromisoformat(row[0])
-        out: dict[str, dict[str, object]] = {}
-        for sym, plan, entry, mark in self.conn.execute(
+        carry: dict[str, dict[str, object]] = {}
+        for symbol, plan, entry, realized_mark in self.conn.execute(
                 "SELECT symbol, plan, entry, realized_mark FROM carry WHERE day = ?", (row[0],)):
-            if plan is None:
+            if plan is None:   # 그날 마감에 보유 없음
                 continue
-            e = json.loads(entry)
-            for k in _DT_KEYS:
-                if isinstance(e.get(k), str):
-                    e[k] = dt.datetime.fromisoformat(e[k])
-            out[sym] = {"plan": json.loads(plan), "entry": e, "realized_mark": int(mark)}
-        return day, out
+            entry_info = json.loads(entry)
+            # JSON 에 문자열로 저장한 시각을 aware datetime 으로 되돌린다
+            for key in _DT_KEYS:
+                if isinstance(entry_info.get(key), str):
+                    entry_info[key] = dt.datetime.fromisoformat(entry_info[key])
+            carry[symbol] = {"plan": json.loads(plan), "entry": entry_info, "realized_mark": int(realized_mark)}
+        return day, carry
 
     def query(self, sql: str, params: tuple[object, ...] = ()) -> list[tuple[object, ...]]:
         """읽기 전용 조회 도우미."""

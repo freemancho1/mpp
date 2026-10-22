@@ -54,32 +54,37 @@ class ReplayFeed:
         self.symbols, self.day, self.speed, self.end_ns = symbols, day, speed, end_ns
 
     def _load(self) -> list[Event]:
+        # (시각, 순서, 이벤트). 같은 시각이면 호가(0)를 체결(1)보다 먼저 낸다
         events: list[tuple[int, int, Event]] = []
-        for s in self.symbols:
-            ticks = read_day(self.tick_dir, s, self.day)
-            book = read_day(self.book_dir, s, self.day)
-            for r in book.to_dict("records"):
-                events.append((int(r["ts"]), 0, BookEvent(s, int(r["ts"]), r)))
-            for ts, p, q, sd in zip(ticks["ts"].to_numpy(np.int64), ticks["price"], ticks["qty"], ticks["side"]):
-                events.append((int(ts), 1, TickEvent(s, int(ts), int(p), int(q), int(sd))))
-        events.sort(key=lambda x: (x[0], x[1]))
-        return [e for ts, _, e in events if self.end_ns is None or ts < self.end_ns]
+        for symbol in self.symbols:
+            ticks = read_day(self.tick_dir, symbol, self.day)
+            book = read_day(self.book_dir, symbol, self.day)
+            for book_row in book.to_dict("records"):
+                events.append((int(book_row["ts"]), 0, BookEvent(symbol, int(book_row["ts"]), book_row)))
+            for ts, price, qty, side in zip(ticks["ts"].to_numpy(np.int64), ticks["price"], ticks["qty"],
+                                            ticks["side"]):
+                events.append((int(ts), 1, TickEvent(symbol, int(ts), int(price), int(qty), int(side))))
+        # 여러 종목을 시간 순으로 섞는다 (실시간에서 이벤트가 도착하는 순서와 같게)
+        events.sort(key=lambda item: (item[0], item[1]))
+        return [event for ts, _, event in events if self.end_ns is None or ts < self.end_ns]
 
     async def events(self) -> AsyncIterator[Event]:
         """이벤트를 시간 순서로 낸다. 일정 개수마다 이벤트 루프에 양보한다."""
-        evs = await asyncio.to_thread(self._load)
+        events = await asyncio.to_thread(self._load)
         prev_ns: int | None = None
-        for k, ev in enumerate(evs):
-            if self.speed and prev_ns is not None and ev.ts_ns > prev_ns:
-                await asyncio.sleep((ev.ts_ns - prev_ns) / 1e9 / self.speed)
-            elif k % 1000 == 0:
+        for index, event in enumerate(events):
+            # 실제 시간 배속 재생이면 이벤트 사이 간격만큼 기다린다
+            if self.speed and prev_ns is not None and event.ts_ns > prev_ns:
+                await asyncio.sleep((event.ts_ns - prev_ns) / 1e9 / self.speed)
+            # 최대 속도면 1000건마다 이벤트 루프에 양보한다 (다른 작업이 굶지 않게)
+            elif index % 1000 == 0:
                 await asyncio.sleep(0)
-            prev_ns = ev.ts_ns
-            yield ev
+            prev_ns = event.ts_ns
+            yield event
 
 
 def frame_from_ticks(events: list[TickEvent]) -> pd.DataFrame:
     """TickEvent 목록 → 체결 DataFrame (schema 형식)."""
-    return pd.DataFrame({"ts": [e.ts_ns for e in events], "symbol": [e.symbol for e in events],
-                         "price": [e.price for e in events], "qty": [e.qty for e in events],
-                         "side": [e.side for e in events]})
+    return pd.DataFrame({"ts": [event.ts_ns for event in events], "symbol": [event.symbol for event in events],
+                         "price": [event.price for event in events], "qty": [event.qty for event in events],
+                         "side": [event.side for event in events]})

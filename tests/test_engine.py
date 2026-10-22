@@ -214,7 +214,7 @@ def test_unclosed_position_is_liquidated_next_morning_with_force_close(world, tm
     broker.set_reference("005930", prev)
     asyncio.run(broker.submit(Order(symbol="005930", side="buy", qty=5, order_type="market",
                                     created_at=kst(day, dt.time(8, 0))), kst(day, dt.time(8, 0))))
-    broker.on_trade("005930", kst(day, dt.time(8, 1)), prev, 1000, 1)
+    broker.on_market_trade("005930", kst(day, dt.time(8, 1)), prev, 1000, 1)
     assert broker.position("005930").qty == 5
     plan = ExitPlan.create(prev, 1000.0, ST.exits, COSTS).to_state()
     carry = {"005930": {"plan": plan, "entry": {"setup": "orb", "entry_price": prev}, "realized_mark": 0}}

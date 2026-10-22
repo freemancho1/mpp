@@ -41,7 +41,8 @@ TICK_FIELD_SYMBOL, TICK_FIELD_TIME, TICK_FIELD_PRICE, TICK_FIELD_QTY, TICK_FIELD
 TICK_MIN_FIELDS = TICK_FIELD_SIDE + 1  # 문서상 46개. 레코드 길이는 전체 필드 수 ÷ 건수로 구한다
 # H0STASP0(호가) 필드 위치: 0 종목, 1 시각, 2 시간구분, 3~12 매도호가 1~10, 13~22 매수호가 1~10,
 # 23~32 매도잔량, 33~42 매수잔량 (2026-10-22 장중 원문으로 확인. 레코드는 63개 필드로 왔다)
-BOOK_FIELD_SYMBOL, BOOK_FIELD_TIME, BOOK_FIELD_ASK_PRICE, BOOK_FIELD_BID_PRICE, BOOK_FIELD_ASK_QTY, BOOK_FIELD_BID_QTY = 0, 1, 3, 13, 23, 33
+BOOK_FIELD_SYMBOL, BOOK_FIELD_TIME = 0, 1
+BOOK_FIELD_ASK_PRICE, BOOK_FIELD_BID_PRICE, BOOK_FIELD_ASK_QTY, BOOK_FIELD_BID_QTY = 3, 13, 23, 33
 BOOK_MIN_FIELDS = BOOK_FIELD_BID_QTY + BOOK_LEVELS  # 문서상 59개
 # 체결구분 코드 → 체결 주도 방향 (+1 매수 주도, −1 매도 주도). 목록에 없으면(3 장전 등) 0
 _TRADE_SIDE_BY_CODE = {"1": 1, "5": -1}
@@ -136,7 +137,8 @@ def _epoch_ns_at(day: dt.date, hhmmss: str) -> int:
 
 def tick_row(fields: Sequence[str], day: dt.date) -> dict[str, Any]:
     """H0STCNT0 레코드 → TICK_COLUMNS 행. day: 받은 날(KST)."""
-    return {"ts": _epoch_ns_at(day, fields[TICK_FIELD_TIME]), "symbol": fields[TICK_FIELD_SYMBOL], "price": int(fields[TICK_FIELD_PRICE]),
+    return {"ts": _epoch_ns_at(day, fields[TICK_FIELD_TIME]), "symbol": fields[TICK_FIELD_SYMBOL],
+            "price": int(fields[TICK_FIELD_PRICE]),
             "qty": int(fields[TICK_FIELD_QTY]), "side": _TRADE_SIDE_BY_CODE.get(fields[TICK_FIELD_SIDE].strip(), 0)}
 
 

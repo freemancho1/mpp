@@ -33,13 +33,13 @@ class SimBroker(Broker):
 
     def __init__(self, costs: Costs, cash: int) -> None:
         self.costs = costs
-        self._cash = int(cash)
-        self._orders: dict[str, Order] = {}
-        self._open: list[str] = []
-        self._positions: dict[str, Position] = {}
-        self._limits: dict[str, tuple[int, int]] = {}
-        self._last_price: dict[str, int] = {}
-        self._callbacks: list[FillCallback] = []
+        self._cash = int(cash)                              # 현금 (원)
+        self._orders: dict[str, Order] = {}                 # 주문 ID → 주문 (모든 주문)
+        self._open: list[str] = []                          # 미체결 주문 ID (접수 순서 = 체결 우선순위)
+        self._positions: dict[str, Position] = {}           # 종목 → 포지션
+        self._limits: dict[str, tuple[int, int]] = {}       # 종목 → (하한가, 상한가)
+        self._last_price: dict[str, int] = {}               # 종목 → 마지막 체결가 (시장가 매수 예상 금액용)
+        self._callbacks: list[FillCallback] = []            # 체결 알림 받을 함수들
 
     # ----- 기준가 -----
 
@@ -58,9 +58,10 @@ class SimBroker(Broker):
         self._callbacks.append(callback)
 
     def off_fill(self, callback: FillCallback) -> None:
-        self._callbacks = [c for c in self._callbacks if c != callback]
+        self._callbacks = [registered for registered in self._callbacks if registered != callback]
 
     async def submit(self, order: Order, now: dt.datetime) -> Order:
+        """검증을 통과하면 접수(ACCEPTED), 아니면 거부(REJECTED). 체결은 이후 on_market_trade 에서."""
         self._orders[order.order_id] = order
         reason = self._validate(order)
         if reason:
@@ -81,7 +82,7 @@ class SimBroker(Broker):
         return self._orders[order_id]
 
     async def positions(self) -> dict[str, Position]:
-        return {s: p for s, p in self._positions.items() if p.qty > 0}
+        return {symbol: position for symbol, position in self._positions.items() if position.qty > 0}
 
     async def cash(self) -> int:
         return self._cash
@@ -101,40 +102,48 @@ class SimBroker(Broker):
     # ----- 검증 -----
 
     def _reserved_cash(self) -> int:
+        """미체결 매수 주문이 묶어 두는 예상 금액 합 (원). 같은 현금을 두 번 쓰지 않게 한다."""
         total = 0
-        for o in self.open_orders():
-            if o.side == "buy":
-                total += self._buy_estimate(o.symbol, o.remaining, o.limit_price)
+        for order in self.open_orders():
+            if order.side == "buy":
+                total += self._buy_estimate(order.symbol, order.remaining, order.limit_price)
         return total
 
     def _buy_estimate(self, symbol: str, qty: int, limit_price: int | None) -> int:
+        """매수 예상 금액 (원, 수수료 포함). 지정가면 지정가, 시장가면 마지막 가격 + 슬리피지 + 1틱 (보수적)."""
         if limit_price is not None:
-            px = limit_price
+            estimate_price = limit_price
         else:
-            last = self._last_price.get(symbol)
-            if last is None:
+            last_price = self._last_price.get(symbol)
+            if last_price is None:
                 return 0
-            px = shift_ticks(last, self.costs.slippage_ticks + 1, self.costs.tick_size_table)
+            estimate_price = shift_ticks(last_price, self.costs.slippage_ticks + 1, self.costs.tick_size_table)
+            # 상한가보다 비싸게는 체결되지 않는다
             if symbol in self._limits:
-                px = min(px, self._limits[symbol][1])
-        notional = px * qty
+                estimate_price = min(estimate_price, self._limits[symbol][1])
+        notional = estimate_price * qty
         return notional + math.floor(notional * self.costs.commission_rate)
 
     def _validate(self, order: Order) -> str:
+        """접수 전 검증. 거부 사유 코드 또는 "" (통과)."""
         table = self.costs.tick_size_table
+        # 기준가(전일 종가)가 없으면 가격제한폭을 몰라 받지 않는다
         if order.symbol not in self._limits:
             return "no_reference_price"
-        lower, upper = self._limits[order.symbol]
+        lower_limit, upper_limit = self._limits[order.symbol]
         if order.limit_price is not None:
             if not is_valid_price(order.limit_price, table):
                 return "invalid_tick"
-            if not lower <= order.limit_price <= upper:
+            if not lower_limit <= order.limit_price <= upper_limit:
                 return "outside_price_limit"
         if order.side == "sell":
-            pending = sum(o.remaining for o in self.open_orders(order.symbol) if o.side == "sell")
-            if order.qty + pending > self.position(order.symbol).qty:
+            # 공매도 금지: 보유 수량 − 이미 걸어 둔 매도 수량보다 많이 팔 수 없다
+            pending_sell = sum(open_order.remaining for open_order in self.open_orders(order.symbol)
+                               if open_order.side == "sell")
+            if order.qty + pending_sell > self.position(order.symbol).qty:
                 return "insufficient_position"
         else:
+            # 매수: 예상 금액 + 다른 미체결 매수 예약 ≤ 현금
             need = self._buy_estimate(order.symbol, order.qty, order.limit_price)
             if need + self._reserved_cash() > self._cash:
                 return "insufficient_cash"
@@ -142,68 +151,86 @@ class SimBroker(Broker):
 
     # ----- 체결 -----
 
-    def on_trade(self, symbol: str, ts: dt.datetime, price: int, qty: int, side: int) -> list[Execution]:
-        """시장 체결 틱 1건을 받아 미체결 주문을 체결한다. 반환: 이번에 생긴 체결 목록."""
+    def on_market_trade(self, symbol: str, ts: dt.datetime, price: int, qty: int, side: int) -> list[Execution]:
+        """시장 체결 틱 1건을 받아 미체결 주문을 체결한다. 반환: 이번에 생긴 체결 목록.
+
+        입력: symbol, ts (aware), price (원), qty (그 틱 체결량, 주), side (+1 매수 주도, −1 매도 주도, 0 단일가)
+        """
         self._last_price[symbol] = price
         if symbol not in self._limits:
             return []
-        auction = side == 0
-        lower, upper = self._limits[symbol]
+        is_auction = side == 0
+        lower_limit, upper_limit = self._limits[symbol]
+        # 한 틱에서 우리 주문이 가져갈 수 있는 수량 = 그 틱 체결량 × 참여율 상한 (최소 1주)
         capacity = max(1, math.floor(qty * self.costs.max_participation_rate))
-        done: list[Execution] = []
-        for oid in list(self._open):
-            order = self._orders[oid]
+        executions: list[Execution] = []
+        for order_id in list(self._open):
+            order = self._orders[order_id]
             if order.symbol != symbol or capacity <= 0:
                 continue
-            if auction and order.order_type != "market":
+            # 단일가 체결에는 시장가 주문만 참여한다 (지정가 동시호가는 모델링하지 않음)
+            if is_auction and order.order_type != "market":
                 continue
-            fill_px = self._fill_price(order, price, lower, upper, auction)
-            if fill_px is None:
+            fill_price = self._fill_price(order, price, lower_limit, upper_limit, is_auction)
+            if fill_price is None:
                 continue
-            q = min(order.remaining, capacity)
+            fill_qty = min(order.remaining, capacity)
             if order.side == "buy":
                 # 체결 직전 현금 재확인 (부족하면 가능한 만큼만)
-                affordable = math.floor(self._cash / (fill_px * (1 + self.costs.commission_rate)))
-                q = min(q, affordable)
-                if q <= 0:
+                affordable = math.floor(self._cash / (fill_price * (1 + self.costs.commission_rate)))
+                fill_qty = min(fill_qty, affordable)
+                if fill_qty <= 0:
                     continue
-            f = fill_cost(order.side, fill_px, q, self.costs)
-            exe = Execution(ts=ts, price=fill_px, qty=q, commission=f.commission, tax=f.tax)
-            order.fill(exe)
-            self._apply(order, f.cash_flow, q)
-            capacity -= q
+            # 수수료·세금은 공통 비용 규칙으로 계산한다 (백테스트·원장과 같은 값)
+            fill = fill_cost(order.side, fill_price, fill_qty, self.costs)
+            execution = Execution(ts=ts, price=fill_price, qty=fill_qty, commission=fill.commission, tax=fill.tax)
+            order.fill(execution)
+            self._apply(order, fill.cash_flow, fill_qty)
+            capacity -= fill_qty
             if order.status == OrderStatus.FILLED:
-                self._open.remove(oid)
-            done.append(exe)
-            for cb in self._callbacks:
-                cb(order, exe)
-        return done
+                self._open.remove(order_id)
+            executions.append(execution)
+            for callback in self._callbacks:
+                callback(order, execution)
+        return executions
 
-    def _fill_price(self, order: Order, price: int, lower: int, upper: int, auction: bool = False) -> int | None:
+    def _fill_price(self, order: Order, price: int, lower_limit: int, upper_limit: int,
+                    is_auction: bool = False) -> int | None:
+        """이 틱에서 이 주문이 체결될 가격. 체결되지 않으면 None."""
         if order.side == "buy":
-            if price >= upper:
+            # 상한가 틱에서는 매수가 체결되지 않는다고 본다 (매도 잔량이 없어 줄을 서야 하므로)
+            if price >= upper_limit:
                 return None
-            if auction:
+            if is_auction:
                 return price
+            # 시장가 매수: 틱 가격 + 슬리피지 (상한가를 넘지 않음)
             if order.order_type == "market":
-                return min(slipped_price(price, "buy", self.costs), upper)
+                return min(slipped_price(price, "buy", self.costs), upper_limit)
+            # 지정가 매수: 틱 가격이 지정가 이하일 때 그 틱 가격으로
             return price if price <= (order.limit_price or 0) else None
-        if price <= lower:
+        # 하한가 틱에서는 매도가 체결되지 않는다고 본다
+        if price <= lower_limit:
             return None
-        if auction:
+        if is_auction:
             return price
+        # 시장가 매도: 틱 가격 − 슬리피지 (하한가 아래로 가지 않음)
         if order.order_type == "market":
-            return max(slipped_price(price, "sell", self.costs), lower)
+            return max(slipped_price(price, "sell", self.costs), lower_limit)
+        # 지정가 매도: 틱 가격이 지정가 이상일 때
         return price if price >= (order.limit_price or 0) else None
 
     def _apply(self, order: Order, cash_flow: int, qty: int) -> None:
+        """체결을 현금·포지션에 반영한다. 매도는 평균 원가로 실현손익을 계산한다."""
         self._cash += cash_flow
-        pos = self.position(order.symbol)
+        position = self.position(order.symbol)
         if order.side == "buy":
-            pos.qty += qty
-            pos.cost += -cash_flow
+            position.qty += qty
+            # 매수 원가 = 체결 금액 + 매수 수수료 (cash_flow 는 음수)
+            position.cost += -cash_flow
         else:
-            part = pos.cost if qty == pos.qty else round(pos.cost * qty / pos.qty)
-            pos.cost -= part
-            pos.qty -= qty
-            pos.realized += cash_flow - part
+            # 판 수량만큼의 원가를 비율로 덜어낸다 (전량이면 남은 원가 전부 → 반올림 찌꺼기가 남지 않게)
+            cost_released = position.cost if qty == position.qty else round(position.cost * qty / position.qty)
+            position.cost -= cost_released
+            position.qty -= qty
+            # 실현손익 = 매도 순대금 − 덜어낸 원가
+            position.realized += cash_flow - cost_released

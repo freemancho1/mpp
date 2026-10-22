@@ -61,12 +61,13 @@ class Execution:
     tax: int = 0
 
 
-_ids = itertools.count(1)
+# 주문 번호 발급기 (프로세스가 살아 있는 동안 1, 2, 3 …)
+_order_counter = itertools.count(1)
 
 
 def next_order_id(prefix: str = "O") -> str:
-    """프로세스 안에서 유일한 주문 ID."""
-    return f"{prefix}{next(_ids):08d}"
+    """프로세스 안에서 유일한 주문 ID (예: O00000001)."""
+    return f"{prefix}{next(_order_counter):08d}"
 
 
 @dataclass
@@ -112,11 +113,13 @@ class Order:
         """평균 체결가 (원). 체결이 없으면 0."""
         if not self.filled_qty:
             return 0.0
-        return sum(e.price * e.qty for e in self.executions) / self.filled_qty
+        # 체결 금액 합 ÷ 체결 수량 (수량 가중 평균)
+        return sum(execution.price * execution.qty for execution in self.executions) / self.filled_qty
 
     # ----- 전이 -----
 
-    def _move(self, to: OrderStatus, when: dt.datetime) -> None:
+    def _transition(self, to: OrderStatus, when: dt.datetime) -> None:
+        """상태를 to 로 바꾼다. 허용 표(_ALLOWED)에 없는 전이는 OrderStateError (조용히 넘어가지 않는다)."""
         ensure_aware(when)
         if to not in _ALLOWED[self.status]:
             raise OrderStateError(f"{self.order_id}: {self.status.value} → {to.value} 전이는 허용되지 않습니다")
@@ -125,11 +128,11 @@ class Order:
 
     def accept(self, when: dt.datetime) -> None:
         """접수."""
-        self._move(OrderStatus.ACCEPTED, when)
+        self._transition(OrderStatus.ACCEPTED, when)
 
     def reject(self, reason: str, when: dt.datetime) -> None:
         """거부 (접수 전 또는 접수 후)."""
-        self._move(OrderStatus.REJECTED, when)
+        self._transition(OrderStatus.REJECTED, when)
         self.reject_reason = reason
 
     def fill(self, execution: Execution) -> None:
@@ -140,11 +143,12 @@ class Order:
             raise OrderStateError(f"{self.order_id}: {self.status.value} 상태에서는 체결될 수 없습니다")
         if execution.qty > self.remaining:
             raise OrderStateError(f"{self.order_id}: 체결 수량 {execution.qty} 이 남은 수량 {self.remaining} 을 넘습니다")
+        # 남은 수량을 다 채우면 체결 완료, 아니면 부분체결
         to = OrderStatus.FILLED if execution.qty == self.remaining else OrderStatus.PARTIALLY_FILLED
-        self._move(to, execution.ts)
+        self._transition(to, execution.ts)
         self.executions.append(execution)
         self.filled_qty += execution.qty
 
     def cancel(self, when: dt.datetime) -> None:
         """남은 수량 취소. 체결된 수량은 그대로 남는다."""
-        self._move(OrderStatus.CANCELED, when)
+        self._transition(OrderStatus.CANCELED, when)
