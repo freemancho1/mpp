@@ -45,3 +45,8 @@
 
 - `sp → setup_params`, `f → features/rows`, `out → conditions`, `col → trend_column/flow_column`, `dist → low_to_vwap_atr`, `_rising → _rising_edge`, `cond, prev → condition, previous`, `wall → decision_wall_time`, `in_window → in_entry_window`, `cooldown → cooldown_bars`, `hit → candidates`, `last → last_event_bar`, `r, key, b → row_number, symbol_day, bar_number`, `ev → event_frame` (`models/setups.py`)
 - `ok → approved`, `order → ranked`, `p, e → p_win, exp_ret` (`models/decision.py`)
+
+##### 3-2. 청산점 도출
+
+- `ex → exit_params`, `c, tax → commission, tax`, `hard → hard_stop`, `be_fill, be → breakeven_fill, breakeven`, `mult → trail_multiple`, `dist → trail_distance`, `out → candidates`, `o, h, lo, c → open_price…/open_prices…` (함수 안), `n → n_bars`, `hi_before → highest_before`, `stop_t → stop_at_bar`, `idx → hit_positions`, `t → exit_position`, `res → result`, `trail → trail_stop`, `on → breakeven_active` (`execution/exits.py`, 필드 이름은 그대로)
+- `st → day_state`, `fc → force_close_at`, `conf → confidence`, `risk_won → risk_amount` (`execution/risk.py`)

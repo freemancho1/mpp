@@ -65,6 +65,7 @@ class RiskManager:
     # ----- 상태 -----
 
     def _day(self, now: dt.datetime) -> DayState:
+        """오늘(KST) 상태. 날짜가 바뀌면 새 상태로 시작한다 (전날 중단·손실은 넘어오지 않는다)."""
         day = kst_date(now)
         if self.state is None or self.state.day != day:
             self.state = DayState(day=day)
@@ -82,8 +83,8 @@ class RiskManager:
         """보유 포지션을 지금 청산해야 하면 True (긴급 정지, 또는 강제 청산을 쓸 때 그 시각 이후)."""
         if self.kill_switch_active():
             return True
-        fc = self.calendar.force_close_at(kst_date(now))
-        return fc is not None and now >= fc
+        force_close_at = self.calendar.force_close_at(kst_date(now))
+        return force_close_at is not None and now >= force_close_at
 
     # ----- 판정 -----
 
@@ -94,22 +95,29 @@ class RiskManager:
         입력: now (aware), symbol, open_symbols (현재 보유 종목), unrealized_pnl (보유 포지션 평가손익, 원)
         출력: RiskDecision
         """
-        st = self._day(now)
+        day_state = self._day(now)
+        # 1) 긴급 정지 파일이 있으면 그날은 끝 (먼저 정해진 중단 사유가 있으면 그것을 남긴다)
         if self.kill_switch_active():
-            st.halted_reason = st.halted_reason or "kill_switch"
+            day_state.halted_reason = day_state.halted_reason or "kill_switch"
             return RiskDecision(False, "kill_switch")
+        # 2) 접속매매 구간이고 신규 진입 마감(15:15) 전이어야 한다
         if not self.calendar.is_before_entry_cutoff(now):
             return RiskDecision(False, "outside_session")
-        if st.halted_reason:
-            return RiskDecision(False, f"halted:{st.halted_reason}")
-        if -(st.realized_pnl + min(unrealized_pnl, 0)) >= self.daily_loss_limit():
-            st.halted_reason = "daily_loss_limit"
+        # 3) 오늘 이미 멈췄으면 다시 열지 않는다
+        if day_state.halted_reason:
+            return RiskDecision(False, f"halted:{day_state.halted_reason}")
+        # 4) 일일 손실 = 실현 손익 + 평가 "손실"(평가 이익은 셈하지 않는다, 보수적)
+        if -(day_state.realized_pnl + min(unrealized_pnl, 0)) >= self.daily_loss_limit():
+            day_state.halted_reason = "daily_loss_limit"
             return RiskDecision(False, "daily_loss_limit")
-        if st.consecutive_losses >= self.limits.max_consecutive_losses:
-            st.halted_reason = "consecutive_losses"
+        # 5) 연속 손실
+        if day_state.consecutive_losses >= self.limits.max_consecutive_losses:
+            day_state.halted_reason = "consecutive_losses"
             return RiskDecision(False, "consecutive_losses")
-        if st.trades >= self.limits.max_trades_per_day:
+        # 6) 하루 진입 횟수 (멈춤이 아니라 그날 추가 진입만 막는다)
+        if day_state.trades >= self.limits.max_trades_per_day:
             return RiskDecision(False, "max_trades_per_day")
+        # 7) 같은 종목 중복 보유 금지, 동시 보유 종목 수 상한
         if symbol in open_symbols:
             return RiskDecision(False, "already_holding")
         if len(open_symbols) >= self.limits.max_concurrent_positions:
@@ -129,17 +137,17 @@ class RiskManager:
         """
         if cost_basis <= 0:
             raise ValueError("cost_basis 는 양수여야 합니다")
-        st = self._day(now)
-        st.realized_pnl += int(net_pnl)
-        st.history.append(int(net_pnl))
+        day_state = self._day(now)
+        day_state.realized_pnl += int(net_pnl)
+        day_state.history.append(int(net_pnl))
         if net_pnl < 0:
-            st.consecutive_losses += 1
+            day_state.consecutive_losses += 1
         elif net_pnl / cost_basis > self.min_win_return:
-            st.consecutive_losses = 0
-        if -st.realized_pnl >= self.daily_loss_limit():
-            st.halted_reason = st.halted_reason or "daily_loss_limit"
-        elif st.consecutive_losses >= self.limits.max_consecutive_losses:
-            st.halted_reason = st.halted_reason or "consecutive_losses"
+            day_state.consecutive_losses = 0
+        if -day_state.realized_pnl >= self.daily_loss_limit():
+            day_state.halted_reason = day_state.halted_reason or "daily_loss_limit"
+        elif day_state.consecutive_losses >= self.limits.max_consecutive_losses:
+            day_state.halted_reason = day_state.halted_reason or "consecutive_losses"
 
     # ----- 포지션 크기 -----
 
@@ -161,9 +169,12 @@ class RiskManager:
             raise ValueError("손절가는 진입가보다 낮아야 합니다 (롱)")
         if not 0 <= p_win <= 1:
             raise ValueError("p_win 은 0~1 이어야 합니다")
-        conf = min(1.0, p_win / self.limits.confidence_full_size)
-        risk_won = self.capital * self.limits.risk_per_trade_rate * conf
-        qty = math.floor(risk_won / (entry_price - stop_price))
+        # 신뢰도 배수: 승률이 confidence_full_size 이상이면 1, 낮으면 비례해서 줄인다
+        confidence = min(1.0, p_win / self.limits.confidence_full_size)
+        # 손절에 걸렸을 때 잃어도 되는 금액 (원)
+        risk_amount = self.capital * self.limits.risk_per_trade_rate * confidence
+        # 수량 = 위험 금액 ÷ 주당 손절 폭. 이후 세 가지 상한 중 가장 작은 값 (모두 내림)
+        qty = math.floor(risk_amount / (entry_price - stop_price))
         qty = min(qty, math.floor(self.capital * self.limits.max_weight_per_symbol / entry_price))
         qty = min(qty, math.floor(max(cash, 0) / (entry_price * (1 + costs.commission_rate))))
         return max(int(qty), 0)
