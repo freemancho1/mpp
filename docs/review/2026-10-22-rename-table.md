@@ -40,3 +40,8 @@
 - `wf → walk_forward`, `ev_day → event_days`, `t_end → label_end_ns`, `k → fold_number`, `tr_days, te_days → train_range, test_range`, `tr_idx, te_idx → train_idx, test_idx` (`models/validation.py`)
 - `y, r, ok → labels, net_returns, approved`, `cols → columns`, `preds → predictions`, `p → fold_prediction`, `m → fold_metric`, `feat_dir → feature_dir`, `min_exp → min_exp_ret`, 새 함수 `oos_summary` (`models/training.py`)
 - `ds → dataset`, `rep → report`, `dset → dataset_settings`, `mdaily → minute_daily`, `adj → adjusted_close`, `snap → snapshot`, `oos → oos_predictions`, `perm → permutation`, `ok → approved`, `d, s, out → data, dataset_cfg, settings` (`models/universe_training.py`)
+
+##### 3-1. 진입점 도출
+
+- `sp → setup_params`, `f → features/rows`, `out → conditions`, `col → trend_column/flow_column`, `dist → low_to_vwap_atr`, `_rising → _rising_edge`, `cond, prev → condition, previous`, `wall → decision_wall_time`, `in_window → in_entry_window`, `cooldown → cooldown_bars`, `hit → candidates`, `last → last_event_bar`, `r, key, b → row_number, symbol_day, bar_number`, `ev → event_frame` (`models/setups.py`)
+- `ok → approved`, `order → ranked`, `p, e → p_win, exp_ret` (`models/decision.py`)

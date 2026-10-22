@@ -10,8 +10,10 @@ from mps.models.setups import SETUP_NAMES
 
 def approval_reason(p_win: float, exp_ret: float, entry: EntryParams) -> str:
     """후보 하나의 승인 판정 사유. "ok" 면 승인."""
+    # 1) 비용 차감 후 기대수익률이 기준을 "넘어야" 한다 (같으면 거절. NaN 도 거절된다)
     if not exp_ret > entry.min_expected_return:
         return "low_expected_return"
+    # 2) 승리 확률 하한 (0 이면 사실상 쓰지 않음)
     if p_win < entry.min_win_prob:
         return "low_win_prob"
     return "ok"
@@ -24,9 +26,13 @@ def choose_candidate(cands: pd.DataFrame, entry: EntryParams) -> int | None:
     """
     if cands.empty:
         return None
-    ok = cands[[approval_reason(p, e, entry) == "ok" for p, e in zip(cands["p_win"], cands["exp_ret"])]]
-    if ok.empty:
+    # 승인된 후보만 남긴다
+    approved = cands[[approval_reason(p_win, exp_ret, entry) == "ok"
+                      for p_win, exp_ret in zip(cands["p_win"], cands["exp_ret"])]]
+    if approved.empty:
         return None
-    order = ok.assign(_rank=ok["setup"].map({n: i for i, n in enumerate(SETUP_NAMES)}).fillna(len(SETUP_NAMES)))
-    order = order.sort_values(["exp_ret", "_rank"], ascending=[False, True], kind="stable")
-    return order.index[0]
+    # 기대수익률 큰 순, 같으면 셋업 이름 순서(SETUP_NAMES) 앞선 것. 모르는 셋업은 맨 뒤
+    setup_rank = {name: rank for rank, name in enumerate(SETUP_NAMES)}
+    ranked = approved.assign(_rank=approved["setup"].map(setup_rank).fillna(len(SETUP_NAMES)))
+    ranked = ranked.sort_values(["exp_ret", "_rank"], ascending=[False, True], kind="stable")
+    return ranked.index[0]
