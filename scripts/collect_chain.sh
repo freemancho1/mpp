@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."
 run() { conda run --no-capture-output -n ai_dev python "$@"; }
 run scripts/collect_daily.py --kospi
 run scripts/build_universe.py --start "$START"
-ROOT="${MPP_DATA_ROOT:-$HOME/projects/datas/mpp}"
+# 데이터 루트는 이 저장소 config/paths.yaml (또는 MPP_DATA_ROOT) 를 따른다 (mpp·mppx 가 서로 다른 폴더를 쓴다)
+ROOT="$(conda run -n ai_dev python -c 'import sys; sys.path.insert(0, "src"); from mps.common.config import load_paths; print(load_paths().data_root)')"
 LATEST="$(ls -d "$ROOT"/universe/*/ | sort | tail -1)"
 run scripts/collect_minute.py --symbols-file "${LATEST}union.txt"
