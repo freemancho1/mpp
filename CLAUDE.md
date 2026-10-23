@@ -40,6 +40,7 @@
   - 리플레이 `--days N`: `--day` 까지 N거래일을 이어서 돌리고 보유 포지션을 다음 날로 넘긴다
   - 같은 variant 로 다시 생성하면 덮어쓰지 않고 멈춘다. 새 variant 이름을 쓴다
 - KIS 수집 (모의 서버, 결과는 데이터 루트 `raw/daily/`·`raw/minute/`·`raw/listing/`·`universe/`)
+  - 2026-10-23 결정: mpp 수집을 멈추고 수집부터 모든 단계를 `~/projects/mppx` (데이터 루트 `~/projects/datas/mppx`)에서 먼저 시험한다. 끝나면 mpp 에서 다시 시작한다. mpp·mppx 에서 동시에 KIS 를 부르지 않는다
   - 한 번에: `bash scripts/collect_chain.sh 2025-10-01` (일봉 → 월별 거래대금 상위 200 합집합 → 분봉 백필)
   - 진행 상황: `conda run -n ai_dev python scripts/collect_status.py` (로컬 파일만 읽는다)
   - 매일 장 마감 후 같은 연결 실행을 다시 돌리면 그날 분봉까지 이어 받는다
