@@ -1,0 +1,125 @@
+"""DB 스키마 마이그레이션 목록.
+
+규칙 (CLAUDE.md 5절)
+- 단계는 버전 1부터 1씩 늘린다. 이미 커밋한 단계는 고치지 않고, 바꿀 것이 있으면 새 단계를 덧붙인다
+  (이미 만들어진 DB 파일은 user_version 보다 큰 단계만 적용하므로, 지난 단계를 고치면 그 DB 에는 반영되지 않는다)
+- module 에 어느 모듈(collect/train/trade/stats)의 테이블인지 적는다
+
+저장값 규칙 (변환은 store/base.py)
+- 시각: INTEGER epoch 나노초 (KST aware datetime 에서 변환). 컬럼 이름 *_at 또는 ts
+- 날짜: TEXT 'YYYY-MM-DD' (KST 기준 날짜)
+- 참거짓: INTEGER 0/1
+- 가격: INTEGER 원, 거래량: INTEGER 주, 거래대금: INTEGER 원
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Migration:
+    """스키마 한 단계. version: 1부터 연속, module: 테이블 주인 모듈, sql: 세미콜론으로 끝나는 문장들."""
+
+    version: int
+    module: str
+    description: str
+    sql: str
+
+
+# ----- 1: 수집 모듈 테이블 -----
+
+_COLLECT_V1 = """
+-- 종목 마스터 (KIS 마스터 파일을 받을 때마다 upsert). 마스터에서 사라진 종목도 지우지 않는다 (상장폐지 종목 학습용)
+CREATE TABLE instruments (
+    symbol        TEXT PRIMARY KEY,          -- 단축코드 6자리 (예: 005930, 0088K0 처럼 영문이 섞일 수 있다)
+    name          TEXT NOT NULL,             -- 한글 종목명
+    market        TEXT NOT NULL,             -- KOSPI (KOSDAQ 은 나중에)
+    group_code    TEXT NOT NULL,             -- 증권 그룹: ST 주권, EF ETF, EN ETN, RT 리츠 등
+    is_preferred  INTEGER NOT NULL DEFAULT 0,
+    is_kospi200   INTEGER NOT NULL DEFAULT 0,
+    is_spac       INTEGER NOT NULL DEFAULT 0,
+    is_managed    INTEGER NOT NULL DEFAULT 0,  -- 관리종목
+    is_halted     INTEGER NOT NULL DEFAULT 0,  -- 거래정지
+    listed_date   TEXT,                      -- 상장일 (마스터에 없으면 NULL)
+    base_price    INTEGER,                   -- 기준가 (원, 마스터 받은 날 기준)
+    market_cap    INTEGER,                   -- 시가총액 (억원, 마스터 값 그대로)
+    extra_json    TEXT,                      -- 위에 없는 마스터 필드 전부 (JSON). 나중에 필요한 필드를 꺼내 쓴다
+    master_date   TEXT NOT NULL,             -- 이 행을 갱신한 마스터 파일 받은 날
+    updated_at    INTEGER NOT NULL
+);
+CREATE INDEX instruments_group ON instruments (group_code);
+
+-- 수집 대상. 같은 종목이 여러 출처로 들어 있을 수 있다 (예: 069500 이 context 와 manual 둘 다)
+-- 분봉 백필은 enabled = 1 인 행의 종목 합집합을 받는다
+CREATE TABLE collect_targets (
+    symbol      TEXT NOT NULL,
+    source      TEXT NOT NULL CHECK (source IN ('universe', 'context', 'manual')),
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    PRIMARY KEY (symbol, source)
+);
+
+-- 월별 학습 종목군 (계산 결과라 같은 달을 다시 계산하면 그 달 전체를 교체한다)
+CREATE TABLE universe_members (
+    month_start  TEXT NOT NULL,     -- 그 달 첫 거래일 (이 날 장 시작 전 정보로만 골랐다)
+    symbol       TEXT NOT NULL,
+    rank         INTEGER NOT NULL,  -- 1 = 평균 거래대금 1위
+    avg_value    INTEGER NOT NULL,  -- 직전 window_days 거래일 평균 거래대금 (원)
+    last_close   INTEGER NOT NULL,  -- 직전 거래일 종가 (원)
+    PRIMARY KEY (month_start, symbol)
+);
+
+-- 일봉 (수정주가). 수정주가는 나중에 바뀔 수 있어 다시 받으면 교체하고 fetched_at 을 갱신한다
+CREATE TABLE daily_bars (
+    symbol      TEXT NOT NULL,
+    date        TEXT NOT NULL,
+    open        INTEGER NOT NULL,
+    high        INTEGER NOT NULL,
+    low         INTEGER NOT NULL,
+    close       INTEGER NOT NULL,
+    volume      INTEGER NOT NULL,   -- 주
+    value       INTEGER NOT NULL,   -- 거래대금 (원)
+    adjusted    INTEGER NOT NULL,   -- 1 = 수정주가
+    fetched_at  INTEGER NOT NULL,
+    PRIMARY KEY (symbol, date)
+) WITHOUT ROWID;
+CREATE INDEX daily_bars_date ON daily_bars (date);
+
+-- 1분봉 (정규장 09:00~15:30, 봉 시작 시각 기준). 행 수가 많아(종목 300 × 381 × 250일 ≈ 3천만) 컬럼을 줄였다
+-- 받은 시각은 collect_log 에 종목·날짜 단위로 남긴다
+CREATE TABLE minute_bars (
+    symbol      TEXT NOT NULL,
+    ts          INTEGER NOT NULL,   -- 봉 시작 시각 (epoch ns, KST 에서 변환)
+    date        TEXT NOT NULL,      -- ts 의 KST 날짜 (날짜별 조회용)
+    open        INTEGER NOT NULL,
+    high        INTEGER NOT NULL,
+    low         INTEGER NOT NULL,
+    close       INTEGER NOT NULL,
+    volume      INTEGER NOT NULL,   -- 그 1분 체결량 (주)
+    acml_value  INTEGER NOT NULL,   -- 그날 그 분까지 누적 거래대금 (원)
+    PRIMARY KEY (symbol, ts)
+) WITHOUT ROWID;
+CREATE INDEX minute_bars_date ON minute_bars (date, symbol);
+
+-- 수집 결과 기록. 이어 받기(이미 받은 것 건너뛰기)와 빈 결과 다시 묻지 않기에 쓴다
+-- dataset = minute: date 는 그 분봉 날짜, dataset = daily: date 는 요청 기간의 끝 날짜
+CREATE TABLE collect_log (
+    dataset     TEXT NOT NULL CHECK (dataset IN ('minute', 'daily')),
+    symbol      TEXT NOT NULL,
+    date        TEXT NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('ok', 'empty', 'error')),
+    rows        INTEGER NOT NULL DEFAULT 0,
+    message     TEXT NOT NULL DEFAULT '',
+    checked_at  INTEGER NOT NULL,
+    PRIMARY KEY (dataset, symbol, date)
+);
+CREATE INDEX collect_log_date ON collect_log (dataset, date);
+"""
+
+# 버전 순서대로. 학습·거래·통계 모듈을 만들 때 여기에 단계를 덧붙인다
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "collect", "종목 마스터, 수집 대상, 월별 종목군, 일봉, 분봉, 수집 기록", _COLLECT_V1),
+)

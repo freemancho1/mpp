@@ -58,7 +58,8 @@
   - 수집: `instruments`, `collect_targets`, `universe_members`, `daily_bars`, `minute_bars`, `collect_log`
   - 학습·거래·통계: 각 모듈을 만들 때 추가한다
 - 시각은 KST 시간대가 있는 값으로 다룬다. DB에는 epoch ns 정수로 두고, 변환은 `store/base.py` 한곳에서만 한다
-- 수집기는 키 기준 upsert만 한다. 삭제는 사람이 명시적으로 부를 때만 쓴다
+- 수집 원본(마스터·일봉·분봉)은 키 기준 upsert만 한다. 삭제는 사람이 명시적으로 부를 때만 쓴다
+- 원본에서 다시 만들 수 있는 계산 결과(월별 종목군)는 달 단위로 교체한다
 
 ---
 

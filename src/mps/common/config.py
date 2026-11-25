@@ -1,0 +1,147 @@
+"""config/ 폴더의 YAML 설정을 읽는 공통 로더.
+
+- 종목코드·임계값·경로·실전/모의 전환은 코드에 상수로 두지 않고 모두 config/ 에서 읽는다
+- 이 파일은 여러 모듈이 함께 쓰는 설정(경로, 실전/모의, 시장 운영)만 다룬다
+  모듈 전용 설정(예: kis.yaml 의 minute)은 그 모듈이 read_config 로 읽어 자기 dataclass 로 바꾼다
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+# 저장소 루트의 config/ 폴더 (src/mps/common/config.py 기준 상위 3단계)
+DEFAULT_CONFIG_DIR: Path = Path(__file__).resolve().parents[3] / "config"
+
+# 데이터 루트를 바꿔 끼우는 환경변수 (테스트, mppx 처럼 다른 루트를 쓸 때)
+DATA_ROOT_ENV: str = "MPP_DATA_ROOT"
+
+PAPER: str = "paper"
+LIVE: str = "live"
+_TRADING_MODES: frozenset[str] = frozenset({PAPER, LIVE})
+
+
+class ConfigError(ValueError):
+    """설정 파일 내용이 규칙에 맞지 않을 때 발생한다."""
+
+
+def read_config(name: str, config_dir: Path | None = None) -> dict[str, Any]:
+    """config_dir/name YAML 을 dict 로 읽는다.
+
+    입력: name (예: "kis.yaml"), config_dir (None 이면 저장소 config/)
+    출력: dict (빈 파일이면 빈 dict)
+    예외: 파일이 없거나 최상위가 매핑이 아니면 ConfigError
+    """
+    path = (config_dir or DEFAULT_CONFIG_DIR) / name
+    if not path.is_file():
+        raise ConfigError(f"설정 파일이 없습니다: {path}")
+    with path.open(encoding="utf-8") as file:
+        # safe_load: YAML 안의 임의 파이썬 객체 생성을 막는다
+        data = yaml.safe_load(file)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ConfigError(f"설정 파일 최상위는 매핑이어야 합니다: {path}")
+    return data
+
+
+def parse_hhmm(value: str, name: str = "time") -> dt.time:
+    """'HH:MM' 문자열 → 벽시계 time. 형식이 틀리면 ConfigError."""
+    hours, separator, minutes = str(value).partition(":")
+    if not (separator and hours.isdigit() and minutes.isdigit()
+            and 0 <= int(hours) < 24 and 0 <= int(minutes) < 60):
+        raise ConfigError(f"{name} 은 'HH:MM' 형식이어야 합니다: {value}")
+    return dt.time(int(hours), int(minutes))
+
+
+# ----- 경로 -----
+
+@dataclass(frozen=True)
+class Paths:
+    """데이터 루트 아래 경로 (모두 절대 경로). 폴더를 만들지는 않는다.
+
+    data_root: 데이터 루트, db_file: 저장소 SQLite 파일, logs_dir: 실행 로그 폴더
+    """
+
+    data_root: Path
+    db_file: Path
+    logs_dir: Path
+
+
+def _relative_under_root(value: str, name: str) -> Path:
+    """데이터 루트 기준 상대 경로만 받는다 (절대 경로·.. 로 루트 밖에 쓰는 것을 막는다)."""
+    relative = Path(value)
+    if not value or relative.is_absolute() or ".." in relative.parts:
+        raise ConfigError(f"{name} 은 데이터 루트 아래 상대 경로여야 합니다: {value!r}")
+    return relative
+
+
+def load_paths(config_dir: Path | None = None) -> Paths:
+    """데이터 루트와 DB·로그 경로를 읽는다.
+
+    데이터 루트 결정 순서: 환경변수 MPP_DATA_ROOT → paths.yaml data_root
+    출력: Paths (절대 경로)
+    """
+    data = read_config("paths.yaml", config_dir)
+    # 환경변수가 있으면 먼저 쓴다 (테스트는 임시 폴더로 돌려 실제 데이터를 건드리지 않는다)
+    root_value = os.environ.get(DATA_ROOT_ENV) or data.get("data_root")
+    if not root_value:
+        raise ConfigError(f"data_root 가 정해지지 않았습니다 ({DATA_ROOT_ENV} 또는 paths.yaml)")
+    data_root = Path(str(root_value)).expanduser().resolve()
+    db_file = data_root / _relative_under_root(str(data.get("db_file", "")), "db_file")
+    logs_dir = data_root / _relative_under_root(str(data.get("logs_dir", "")), "logs_dir")
+    return Paths(data_root=data_root, db_file=db_file, logs_dir=logs_dir)
+
+
+# ----- 실전/모의 -----
+
+def load_trading_mode(config_dir: Path | None = None) -> str:
+    """실전/모의 모드.
+
+    출력: "paper" 또는 "live". mode 항목이 없으면 "paper"
+    예외: 알 수 없는 값이면 실전으로 해석하지 않고 ConfigError
+    """
+    data = read_config("trading_mode.yaml", config_dir)
+    # 항목이 없으면 모의. 실전은 사람이 이 파일에 live 라고 직접 써야만 켜진다 (CLAUDE.md 8절)
+    mode = data.get("mode", PAPER)
+    if not isinstance(mode, str) or mode.strip().lower() not in _TRADING_MODES:
+        raise ConfigError(f"mode 는 'paper' 또는 'live' 여야 합니다: {mode!r}")
+    return mode.strip().lower()
+
+
+# ----- 시장 운영 정보 -----
+
+@dataclass(frozen=True)
+class Market:
+    """market.yaml. 시각은 KST 벽시계 time (시간대는 calendar 에서 붙인다), 휴장일은 date 집합."""
+
+    session_open: dt.time
+    closing_auction_start: dt.time
+    session_close: dt.time
+    holidays: frozenset[dt.date]
+
+
+def load_market(config_dir: Path | None = None) -> Market:
+    """시장 운영 정보를 읽는다. 검증: 시작 < 동시호가 시작 ≤ 종료, 휴장일은 'YYYY-MM-DD'."""
+    data = read_config("market.yaml", config_dir)
+    try:
+        session_open = parse_hhmm(data["session_open"], "session_open")
+        auction_start = parse_hhmm(data["closing_auction_start"], "closing_auction_start")
+        session_close = parse_hhmm(data["session_close"], "session_close")
+    except KeyError as e:
+        raise ConfigError(f"market.yaml 에 필수 항목이 없습니다: {e}") from e
+    if not session_open < auction_start <= session_close:
+        raise ConfigError("session_open < closing_auction_start <= session_close 이어야 합니다")
+    holidays: set[dt.date] = set()
+    for holiday in data.get("holidays") or []:
+        try:
+            # YAML 은 2026-01-01 을 date 로 바로 읽기도 하고 문자열로 두기도 해서 둘 다 받는다
+            holidays.add(holiday if isinstance(holiday, dt.date) else dt.date.fromisoformat(str(holiday)))
+        except ValueError as e:
+            raise ConfigError(f"휴장일 형식이 잘못되었습니다: {holiday!r}") from e
+    return Market(session_open, auction_start, session_close, frozenset(holidays))
