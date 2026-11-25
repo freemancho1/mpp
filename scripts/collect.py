@@ -75,8 +75,20 @@ _SYMBOL_RE = re.compile(r"^[0-9A-Z]{6,9}$")
 ClientFactory = Callable[[], KisRestClient]
 
 
+def require_calls_enabled() -> None:
+    """이 저장소가 수집(외부 호출)을 해도 되는지 확인한다. 꺼져 있으면 안내를 띄우고 멈춘다.
+
+    kis.yaml calls_enabled 는 APP KEY 를 쓰는 저장소 하나만 true 다 (2026-11-25: mppx).
+    마스터 다운로드는 APP KEY 를 쓰지 않지만, "꺼진 저장소는 아무것도 수집하지 않는다"로 규칙을 단순하게 둔다.
+    """
+    if not load_kis_settings().calls_enabled:
+        sys.exit("이 저장소는 KIS 호출이 꺼져 있습니다 (config/kis.yaml calls_enabled: false). "
+                 "지금은 mppx 에서 수집한다")
+
+
 def default_client() -> KisRestClient:
-    """.env 키로 모의투자 서버 클라이언트를 만든다. 모의가 아니면 멈춘다 (CLAUDE.md 8절)."""
+    """.env 키로 모의투자 서버 클라이언트를 만든다. 모의가 아니거나 호출이 꺼져 있으면 멈춘다 (CLAUDE.md 8절)."""
+    require_calls_enabled()
     settings = load_kis_settings()
     if settings.mode != "paper":
         sys.exit(f"수집은 모의투자 서버에서만 돌린다 (trading_mode={settings.mode})")
@@ -86,7 +98,9 @@ def default_client() -> KisRestClient:
 # ----- KIS 를 부르는 단계 -----
 
 def cmd_master(args: argparse.Namespace, store: Store, make_client: ClientFactory) -> int:
-    counts = collect_master(store, load_master_sources(), now_kst().date())
+    if make_client is default_client:
+        require_calls_enabled()
+    counts =collect_master(store, load_master_sources(), now_kst().date())
     for market, count in counts.items():
         print(f"{market}: {count}종목 저장")
     print("다음: collect.py catalog groups 로 종류를 보거나, collect.py daily 로 일봉을 받는다")

@@ -82,6 +82,7 @@
   - `kis/`: KIS API 접근 (REST 클라이언트, 종목 마스터). 수집과 거래가 함께 쓴다
   - `collect/`, `train/`, `trade/`, `stats/`: 4개 모듈
 - `scripts/`: 실행 진입점 (`collect.py`)
+- `notebooks/`: mppx 실습용 단계별 노트북 (모듈별 폴더, 예: `notebooks/collect/`). 운영 코드와 분리한다
 - `tests/`: 모듈별 테스트, `fixtures/kis/` 저장된 KIS 응답
 - `docs/decisions/`: 결정 기록
 
@@ -90,6 +91,8 @@
 - `~/projects/mpp`: Claude가 만든 코드
 - `~/projects/mppx`: 개발자가 mpp 코드를 보며 직접 쓰고 시험하는 코드 (데이터 루트 `~/projects/datas/mppx`)
 - 같은 APP KEY 를 쓰므로 mpp 와 mppx 에서 KIS 를 동시에 부르지 않는다
+  - `config/kis.yaml` 의 `calls_enabled` 가 true 인 저장소만 KIS 를 부를 수 있다. 2026-11-25 부터 mppx 시험이 끝날 때까지 mppx 만 true
+- 실습 노트북: `notebooks/collect/` (mpp 코드를 mppx 에 치면서 단계별로 확인한다. 안내는 그 폴더 README)
 
 ---
 

@@ -62,6 +62,10 @@ class KisOrderUnknownError(KisApiError):
     """주문 요청을 보냈지만 결과를 모를 때 (응답 시간 초과, 코드 없는 5xx 등). 다시 보내지 말고 주문 조회로 확인한다."""
 
 
+class KisCallsDisabledError(ConfigError):
+    """kis.yaml calls_enabled 가 true 가 아닌 저장소에서 KIS 클라이언트를 만들려 할 때 발생한다."""
+
+
 @dataclass(frozen=True)
 class KisCredentials:
     """KIS 접속 정보. 계좌 항목은 시세 조회만 할 때 비어 있어도 된다."""
@@ -87,6 +91,8 @@ class KisSettings:
     token_cache_dir: Path
     refresh_margin_seconds: float
     issue_retry_wait_seconds: float
+    # 이 저장소에서 KIS 를 불러도 되는지 (kis.yaml calls_enabled). APP KEY 하나를 한 저장소만 쓰게 한다
+    calls_enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -175,6 +181,8 @@ def load_kis_settings(config_dir: Path | None = None) -> KisSettings:
             token_cache_dir=Path(str(token["cache_dir"])).expanduser(),
             refresh_margin_seconds=float(token["refresh_margin_seconds"]),
             issue_retry_wait_seconds=float(token["issue_retry_wait_seconds"]),
+            # YAML 에 true 라고 정확히 써야만 켜진다 (문자열 "false" 같은 값을 참으로 읽지 않게)
+            calls_enabled=data.get("calls_enabled") is True,
         )
     except KeyError as e:
         raise ConfigError(f"kis.yaml 에 필수 항목이 없습니다: {e}") from e
@@ -269,6 +277,11 @@ class KisRestClient:
     def __init__(self, settings: KisSettings, credentials: KisCredentials, http: httpx.Client | None = None,
                  clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep,
                  monotonic: Callable[[], float] = time.monotonic) -> None:
+        # 같은 APP KEY 로 두 저장소(mpp, mppx)가 동시에 부르면 호출 한도를 넘는다. 꺼진 저장소는 시작부터 막는다
+        if not settings.calls_enabled:
+            raise KisCallsDisabledError(
+                "이 저장소는 KIS 호출이 꺼져 있습니다 (config/kis.yaml calls_enabled: false). "
+                "APP KEY 는 지금 다른 저장소(mppx)가 쓴다")
         self.settings = settings
         self._credentials = credentials
         self._http = http or httpx.Client(base_url=settings.rest_url, timeout=settings.timeout_seconds)

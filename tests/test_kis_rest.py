@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 import stat
 from collections.abc import Callable
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 
 from mps.kis.rest import (
     KisApiError,
+    KisCallsDisabledError,
     KisCredentials,
     KisOrderUnknownError,
     KisRateLimitError,
@@ -53,7 +55,9 @@ def _token_response(expires_in: int = 86400) -> httpx.Response:
 
 def _client(tmp_path: Path, handler: Callable[[httpx.Request], httpx.Response], ft: FakeTime | None = None,
             **overrides: object) -> KisRestClient:
-    settings = dataclasses.replace(load_kis_settings(), token_cache_dir=tmp_path / "tok", **overrides)
+    # 테스트는 가짜 서버만 부르므로 저장소 설정(calls_enabled)과 관계없이 켠다
+    settings = dataclasses.replace(load_kis_settings(), token_cache_dir=tmp_path / "tok", calls_enabled=True,
+                                   **overrides)
     ft = ft or FakeTime()
     http = httpx.Client(base_url=settings.rest_url, transport=httpx.MockTransport(handler))
     return KisRestClient(settings, CREDS, http=http, clock=ft.clock, sleep=ft.sleep, monotonic=ft.clock)
@@ -87,6 +91,19 @@ def test_settings_follow_trading_mode(config_dir: Path) -> None:
     (config_dir / "trading_mode.yaml").write_text("mode: weird\n", encoding="utf-8")
     with pytest.raises(ConfigError):
         load_kis_settings(config_dir)
+
+
+def test_client_refused_unless_calls_enabled(config_dir: Path) -> None:
+    """APP KEY 를 한 저장소만 쓰도록 calls_enabled 가 true 가 아니면 클라이언트를 만들 수 없다."""
+    kis_yaml = config_dir / "kis.yaml"
+    text = kis_yaml.read_text(encoding="utf-8")
+    for value in ("false", '"true"'):
+        kis_yaml.write_text(re.sub(r"^calls_enabled: .*$", f"calls_enabled: {value}", text, flags=re.M),
+                            encoding="utf-8")
+        with pytest.raises(KisCallsDisabledError):
+            KisRestClient(load_kis_settings(config_dir), CREDS)
+    kis_yaml.write_text(re.sub(r"^calls_enabled: .*$", "calls_enabled: true", text, flags=re.M), encoding="utf-8")
+    assert load_kis_settings(config_dir).calls_enabled is True
 
 
 def test_env_file_strips_whitespace_and_quotes(tmp_path: Path) -> None:

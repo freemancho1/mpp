@@ -3,6 +3,12 @@
 # - 키·계좌번호는 여기에 쓰지 않는다. 저장소 루트 .env (또는 환경변수)에서 읽는다
 # - 개발·테스트는 paper(모의투자 서버)만 쓴다
 
+# 이 저장소에서 KIS 를 불러도 되는지 (APP KEY 하나를 한 저장소만 쓴다. 호출 한도 초당 약 1회를 나눠 쓰면 넘친다)
+# - 2026-11-25 결정: mppx 시험이 끝날 때까지 APP KEY 는 mppx 가 쓴다. mpp 는 false
+# - mppx 의 kis.yaml 에는 true 로 쓴다. 두 저장소를 동시에 true 로 두지 않는다
+# - false 이면 KIS 클라이언트를 만들 수 없고, 수집 명령(master·daily·universe·minute·probe)이 바로 멈춘다
+calls_enabled: false
+
 servers:
   paper:
     rest: https://openapivts.koreainvestment.com:29443

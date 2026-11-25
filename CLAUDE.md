@@ -41,6 +41,9 @@
   - `minute --keep-going`: blackout·네트워크 끊김 뒤 스스로 다시 시작한다. 세션과 분리해 띄운다
     - `setsid nohup conda run --no-capture-output -n ai_dev python scripts/collect.py minute --keep-going > <데이터 루트>/logs/collect_minute.out 2>&1 < /dev/null &`
 - 같은 APP KEY 로 KIS 를 부르는 다른 프로세스와 동시에 돌리지 않는다 (호출 한도 초당 약 1회). mpp 와 mppx 도 동시에 부르지 않는다
+- 2026-11-25 결정: mppx 시험이 끝날 때까지 **APP KEY 는 mppx 가 쓴다**. mpp 의 `config/kis.yaml` 은 `calls_enabled: false` 라 KIS 클라이언트와 수집 명령이 멈춘다
+  - 이 값을 Claude 가 true 로 바꾸지 않는다. mpp 수집을 다시 시작할 때 사용자가 mppx 쪽을 false 로 바꾼 뒤 직접 바꾼다
+  - mpp 에서는 KIS 를 부르지 않는 명령(`status`, `targets`, `catalog groups|search`, `--dry-run`)과 테스트만 돌린다
 - 2026-10-22 결정: 학습 데이터 수집과 모델 학습이 끝날 때까지 모의투자 주문은 하지 않는다
 
 ---
