@@ -1,29 +1,12 @@
 # 경로 설정
 # - 데이터 루트 결정 순서: 환경변수 MPP_DATA_ROOT → 아래 data_root 기본값
-# - 하위 폴더 이름은 README.md 7.5절 구성을 따른다
-# - 데이터 루트는 저장소 밖에 둔다. raw/는 추가만 하고 수정·삭제하지 않는다
+# - 데이터 루트는 저장소 밖에 둔다
+# - 리셋(2026-11-25) 이전에 만든 raw/, synthetic/ 등은 그대로 두고 새 코드는 쓰지 않는다
 
 data_root: ~/projects/datas/mpp
 
-# 데이터셋별 기준 폴더 (데이터 루트 기준 상대 경로)
-# - real: 실제 수집 데이터. 데이터 루트 바로 아래
-# - synthetic: 가상 데이터. 실제 데이터와 섞이지 않게 synthetic/ 아래에 같은 구조를 복제한다
-datasets:
-  real: ""
-  synthetic: synthetic
+# 저장소 DB 파일 (데이터 루트 기준 상대 경로). 4개 모듈이 모두 이 파일 하나를 쓴다
+db_file: db/mpp.sqlite3
 
-subdirs:
-  raw: raw
-  raw_ticks: raw/ticks
-  raw_orderbook: raw/orderbook
-  raw_daily: raw/daily
-  raw_minute: raw/minute
-  raw_listing: raw/listing
-  raw_text: raw/text
-  bars: bars
-  universe: universe
-  features: features
-  models: models
-  backtests: backtests
-  ledger: ledger
-  logs: logs
+# 실행 로그 폴더 (데이터 루트 기준 상대 경로)
+logs_dir: logs

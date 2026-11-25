@@ -1,7 +1,9 @@
 # 학습 종목군 (월별) 구성 규칙
 # - 매월 첫 거래일에, 그 전날까지의 일봉으로만 고른다 (그날 이후 정보는 쓰지 않는다)
-# - 대상: KOSPI 주권(종목 마스터 그룹 ST). 분봉 수집 대상은 기간 내 월별 종목군의 합집합이다
+# - 고른 종목은 collect_targets 에 source=universe 로 들어가고, 분봉 백필은 활성 대상 전체의 합집합을 받는다
 
+# 후보 마스터 그룹코드 (ST = 주권: 보통주·우선주)
+groups: ["ST"]
 top_n: 200
 # 순위 기준: 직전 window_days 거래일 평균 거래대금 (원)
 window_days: 20
@@ -11,15 +13,7 @@ min_history_days: 60
 min_price: 1000
 # 우선주를 순위에서 뺄지. 2026-10-21 결정: 우선주도 수집하고 학습 포함 여부는 데이터를 본 뒤 정한다
 exclude_preferred: false
-# 종목군과 별도로 분봉을 함께 받을 코드 (union.txt 맨 앞에 넣는다)
-# - 069500 KODEX 200: 시장 맥락용. KIS 지수 분봉은 과거분을 주지 않아(2026-10-21 확인) KOSPI200 ETF 분봉으로 대신한다
-extra_minute_symbols: ["069500"]
 
-# 진입 모델 학습 표본 (mps.features.universe_dataset)
-dataset:
-  # 표본 간격 (분): 진입 시간대 분봉 끝 중 (bar_idx+1) 이 이 값의 배수인 시점. 매분 창은 거의 겹쳐 학습은 간격을 둔다
-  sample_every_minutes: 5
-  # 수정주가 일봉 ÷ 분봉 일 종가 비율이 전 거래일보다 이 비율 넘게 바뀌면 가격 기준 변경일(분할 등)로 본다
-  basis_break_tolerance: 0.005
-  # 시장 맥락 종목 (KODEX 200)
-  index_symbol: "069500"
+# 시장 맥락 종목. collect_targets 에 source=context 로 넣어 분봉을 함께 받는다
+# - 069500 KODEX 200: KIS 지수 분봉은 과거분을 주지 않아(2026-10-21 확인) KOSPI200 ETF 분봉으로 대신한다
+context_symbols: ["069500"]
