@@ -1,0 +1,66 @@
+#### 수집 모듈 실습 노트북 (mppx 용)
+
+- mpp(Claude가 만든 코드)를 보면서 `~/projects/mppx` 에 직접 치고, 이 노트북을 mppx 에서 실행해 단계마다 확인한다
+- 2026-11-25 결정: mppx 시험이 끝날 때까지 **APP KEY 는 mppx 가 쓴다**
+  - mpp 의 `config/kis.yaml` 은 `calls_enabled: false` 라 KIS 를 부르는 셀이 "건너뜀"만 찍는다
+  - mppx 의 `kis.yaml` 에는 `calls_enabled: true` 를 쓴다
+- 노트북은 열린 저장소의 코드·설정·데이터 루트를 쓴다. 첫 셀이 `src/mps` 가 있는 폴더를 찾아 import 경로에 넣는다
+  - mppx 에서 열면 mppx 코드와 `~/projects/datas/mppx`
+  - 아직 치지 않은 파일이 있으면 그 셀에서 ImportError 가 난다 → 그 단계 파일을 먼저 친다
+
+##### 단계
+
+- `1_common.ipynb`: 공통 바탕 (설정 비교, 경로·모드, KST 시각, 캘린더, 로깅). KIS 호출 없음
+- `2_store.ipynb`: 저장소 CRUD (마이그레이션, CRUD 한 바퀴, upsert, 트랜잭션, 시간대 검사, 수집 대상 출처). KIS 호출 없음
+- `3_kis_master.ipynb`: KIS 접속 (키, 호출 간격, 재시도)과 종목 마스터 → DB. 토큰 1번 + 마스터 다운로드
+- `4_daily_universe.ipynb`: 시세 응답 해석, 상위 30종목 일봉, 월별 종목군(미래 정보 차단 확인). KIS 약 100번 (2~3분)
+- `5_minute.ipynb`: 분봉 6건 백필, 이어 받기, 지우고 다시 받기. KIS 약 25번 (장중에는 멈춘다)
+- `6_catalog_cli.ipynb`: 마스터 탐색, probe, 수집 대상 추가·끄기, `scripts/collect.py`, 전체 테스트. KIS 약 15번
+
+##### mppx 처음 준비 (한 번만)
+
+- mppx 에는 2026-10 에 친 옛 구조 파일(`config/costs.yaml` 등, `src/mps/common/config.py`)이 있다. 새 구조로 다시 치므로 옮겨 둔다
+  ```bash
+  cd ~/projects/mppx
+  mkdir -p _old_2026-10 && mv config src notebooks _old_2026-10/
+  mkdir -p config src/mps scripts tests notebooks
+  ```
+- `.gitignore` 에 `_old_2026-10/` 를 더하거나, 필요 없으면 나중에 지운다
+- 그대로 복사하는 것 (타이핑할 내용이 아닌 것만)
+  ```bash
+  cp ~/projects/mpp/pytest.ini .
+  cp ~/projects/mpp/tests/__init__.py ~/projects/mpp/tests/conftest.py ~/projects/mpp/tests/kis_fake.py tests/
+  cp -r ~/projects/mpp/tests/fixtures tests/                 # 저장된 KIS 응답
+  cp -r ~/projects/mpp/notebooks/collect notebooks/
+  ```
+- `.env` 는 2026-10-23 에 복사해 둔 것이 mppx 에 있다. 커밋 제외 확인: `git -C ~/projects/mppx check-ignore .env` 가 `.env` 를 출력해야 한다
+- 데이터 루트: `mkdir -p ~/projects/datas/mppx` (비어 있는 것이 정상)
+
+##### 타이핑 순서 (각 노트북 첫머리에도 있다)
+
+- 1: config 6개 (`paths.yaml` `trading_mode.yaml` `market.yaml` `symbols.yaml` `kis.yaml` `universe.yaml`) → `src/mps/__init__.py` → `common/` (`__init__` `timeutil` `config` `calendar` `log`)
+  - mpp 와 달라야 하는 값: `paths.yaml data_root: ~/projects/datas/mppx`, `kis.yaml calls_enabled: true`
+- 2: `store/` (`migrations` `db` `base` `instruments` `targets` `universe` `daily_bars` `minute_bars` `collect_log` `__init__`)
+- 3: `kis/` (`__init__` `rest` `master`) → `collect/` (`__init__` `runtime` `master`)
+- 4: `collect/quotes` → `collect/daily` → `collect/universe`
+- 5: `collect/minute`
+- 6: `collect/catalog` → `scripts/collect.py`
+- 테스트 파일(`tests/test_*.py`)은 쳐도 되고 복사해도 된다. `test_store.py`, `test_collect_steps.py` 는 읽어 보며 치기를 권한다
+- 파일 하나를 다 치면 노트북 마지막 셀이나 터미널로 테스트를 돌린다: `conda run -n ai_dev pytest -q tests/test_xxx.py`
+
+##### KIS 를 부르는 셀에서 지킬 것
+
+- 같은 APP KEY 로 다른 프로세스가 KIS 를 부르는 중이면 실행하지 않는다 (호출 한도 초당 약 1회). 확인: `pgrep -af "scripts/collect.py"`
+- 노트북은 **작게** 받는다 (일봉 30종목, 분봉 6건). 전체 백필은 연습이 끝난 뒤 터미널 명령으로 한다
+  - 전체 일봉 약 50분, 분봉은 종목군 합집합 × 약 280거래일이라 며칠이 걸린다
+- 분봉 백필은 거래일 08:30~15:40 에 스스로 멈춘다. 노트북 5 는 15:40 이후나 주말에 실행한다
+
+##### 실행 환경
+
+- 커널: VS Code 에서 `Python (ai_dev)` 를 고른다
+- 그림의 한글 글꼴: 나눔고딕 (없으면 기본 글꼴)
+
+##### mppx 시험이 끝나면
+
+- 전체 수집을 어디서 돌릴지 정한다 (mppx 에서 계속 / mpp 로 옮김)
+- mpp 로 옮길 때: mppx `kis.yaml` 을 먼저 `calls_enabled: false` 로 바꾼 뒤 mpp 쪽을 true 로 바꾼다. 두 저장소를 동시에 true 로 두지 않는다

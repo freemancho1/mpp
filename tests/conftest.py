@@ -5,11 +5,11 @@ from __future__ import annotations
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from mps.common.config import DATA_ROOT_ENV, DEFAULT_CONFIG_DIR
-from mps.store import MEMORY, Store, open_store
 
 FIXTURES_DIR: Path = Path(__file__).parent / "fixtures"
 
@@ -31,7 +31,12 @@ def config_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def store() -> Iterator[Store]:
-    """마이그레이션을 적용한 메모리 DB 저장소."""
+def store() -> Iterator[Any]:
+    """마이그레이션을 적용한 메모리 DB 저장소 (mps.store.Store).
+
+    import 를 fixture 안에 둔 이유: mppx 에서 common 만 친 단계에서도 이 conftest 로 test_common 이 돌게 하려는 것이다.
+    """
+    from mps.store import MEMORY, open_store
+
     with open_store(MEMORY) as opened:
         yield opened
