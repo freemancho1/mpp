@@ -9,7 +9,8 @@ from typing import Any
 
 import pytest
 
-from mps.common.config import DATA_ROOT_ENV, DEFAULT_CONFIG_DIR
+from mps.common import config as common_config
+from mps.common.config import DATA_ROOT_ENV, DEFAULT_CONFIG_DIR, TRADING_MODE_ENV
 
 FIXTURES_DIR: Path = Path(__file__).parent / "fixtures"
 
@@ -20,6 +21,15 @@ def _isolate_data_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     root = tmp_path / "data_root"
     monkeypatch.setenv(DATA_ROOT_ENV, str(root))
     return root
+
+
+@pytest.fixture(autouse=True)
+def _isolate_trading_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """실제 .env 와 셸의 TRADING_MODE 가 테스트 결과를 바꾸지 않게 비어 있는 임시 .env 를 기본값으로 둔다."""
+    monkeypatch.delenv(TRADING_MODE_ENV, raising=False)
+    env_file = tmp_path / "isolated.env"
+    monkeypatch.setattr(common_config, "DEFAULT_ENV_FILE", env_file)
+    return env_file
 
 
 @pytest.fixture

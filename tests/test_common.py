@@ -63,13 +63,40 @@ def test_load_paths_rejects_paths_outside_root(config_dir: Path) -> None:
         load_paths(config_dir)
 
 
-def test_trading_mode_defaults_to_paper(config_dir: Path) -> None:
-    assert load_trading_mode() == "paper"   # 저장소 설정은 반드시 paper
-    (config_dir / "trading_mode.yaml").write_text("{}\n")
-    assert load_trading_mode(config_dir) == "paper"
-    (config_dir / "trading_mode.yaml").write_text("mode: real\n")
-    with pytest.raises(ConfigError):
-        load_trading_mode(config_dir)
+def test_trading_mode_defaults_to_paper(tmp_path: Path) -> None:
+    """TRADING_MODE 가 없거나 비어 있으면 모의다."""
+    assert load_trading_mode() == "paper"                                # .env 없음
+    env = tmp_path / ".env"
+    env.write_text("KIS_APP_KEY=x\n", encoding="utf-8")
+    assert load_trading_mode(env, environ={}) == "paper"                 # 키 없음
+    env.write_text("TRADING_MODE=\n", encoding="utf-8")
+    assert load_trading_mode(env, environ={}) == "paper"                 # 빈 값
+
+
+def test_trading_mode_reads_env_file(tmp_path: Path) -> None:
+    """.env 의 PAPER/LIVE 를 대소문자·따옴표·공백과 무관하게 읽는다."""
+    env = tmp_path / ".env"
+    for text, expected in (("TRADING_MODE=PAPER", "paper"), ("TRADING_MODE = live ", "live"),
+                           ('TRADING_MODE="LIVE"', "live")):
+        env.write_text(f"# 주석\n{text}\n", encoding="utf-8")
+        assert load_trading_mode(env, environ={}) == expected
+
+
+def test_trading_mode_rejects_unknown_value(tmp_path: Path) -> None:
+    """알 수 없는 값은 실전으로도 모의로도 해석하지 않고 오류를 낸다."""
+    env = tmp_path / ".env"
+    for value in ("REAL", "1", "paper_trading"):
+        env.write_text(f"TRADING_MODE={value}\n", encoding="utf-8")
+        with pytest.raises(ConfigError):
+            load_trading_mode(env, environ={})
+
+
+def test_trading_mode_environment_overrides_env_file(tmp_path: Path) -> None:
+    """비어 있지 않은 환경변수가 .env 보다 먼저다. 빈 환경변수는 무시한다."""
+    env = tmp_path / ".env"
+    env.write_text("TRADING_MODE=LIVE\n", encoding="utf-8")
+    assert load_trading_mode(env, environ={"TRADING_MODE": "paper"}) == "paper"
+    assert load_trading_mode(env, environ={"TRADING_MODE": " "}) == "live"
 
 
 # ----- 캘린더 -----

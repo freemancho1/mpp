@@ -38,7 +38,7 @@
 
 ##### 타이핑 순서 (각 노트북 첫머리에도 있다)
 
-- 1: config 6개 (`paths.yaml` `trading_mode.yaml` `market.yaml` `symbols.yaml` `kis.yaml` `universe.yaml`) → `src/mps/__init__.py` → `common/` (`__init__` `timeutil` `config` `calendar` `log`)
+- 1: config 5개 (`paths.yaml` `market.yaml` `symbols.yaml` `kis.yaml` `universe.yaml`) + `.env` 의 `TRADING_MODE=PAPER` → `src/mps/__init__.py` → `common/` (`__init__` `timeutil` `config` `calendar` `log`)
   - mpp 와 달라야 하는 값: `paths.yaml data_root: ~/projects/datas/mppx`, `kis.yaml calls_enabled: true`
 - 2: `store/` (`migrations` `db` `base` `instruments` `targets` `universe` `daily_bars` `minute_bars` `collect_log` `__init__`)
 - 3: `kis/` (`__init__` `rest` `master`) → `collect/` (`__init__` `runtime` `master`)

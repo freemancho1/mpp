@@ -87,10 +87,16 @@ def test_settings_default_to_paper_server() -> None:
     assert s.rest_url.startswith("https://openapivts.")
 
 
-def test_settings_follow_trading_mode(config_dir: Path) -> None:
-    (config_dir / "trading_mode.yaml").write_text("mode: weird\n", encoding="utf-8")
+def test_settings_follow_trading_mode(tmp_path: Path) -> None:
+    """.env 의 TRADING_MODE 에 맞는 서버를 고르고, 알 수 없는 값은 거부한다."""
+    env = tmp_path / ".env"
+    env.write_text("TRADING_MODE=LIVE\n", encoding="utf-8")
+    live = load_kis_settings(env_file=env, environ={})
+    assert live.mode == "live"
+    assert not live.rest_url.startswith("https://openapivts.")   # 실전 서버 주소를 고르는지만 본다 (호출 없음)
+    env.write_text("TRADING_MODE=weird\n", encoding="utf-8")
     with pytest.raises(ConfigError):
-        load_kis_settings(config_dir)
+        load_kis_settings(env_file=env, environ={})
 
 
 def test_client_refused_unless_calls_enabled(config_dir: Path) -> None:

@@ -1,5 +1,5 @@
 # KIS Open API 접속·수집 설정
-# - 접속 서버는 trading_mode.yaml 의 mode(paper|live)로 고른다. 이 파일에서 바꾸지 않는다
+# - 접속 서버는 .env 의 TRADING_MODE(PAPER|LIVE)로 고른다. 이 파일에서 바꾸지 않는다
 # - 키·계좌번호는 여기에 쓰지 않는다. 저장소 루트 .env (또는 환경변수)에서 읽는다
 # - 개발·테스트는 paper(모의투자 서버)만 쓴다
 

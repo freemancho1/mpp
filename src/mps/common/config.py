@@ -1,14 +1,17 @@
-"""config/ 폴더의 YAML 설정을 읽는 공통 로더.
+"""config/ 폴더의 YAML 설정과 저장소 루트 .env 를 읽는 공통 로더.
 
-- 종목코드·임계값·경로·실전/모의 전환은 코드에 상수로 두지 않고 모두 config/ 에서 읽는다
+- 종목코드·임계값·경로는 코드에 상수로 두지 않고 모두 config/ 에서 읽는다
 - 이 파일은 여러 모듈이 함께 쓰는 설정(경로, 실전/모의, 시장 운영)만 다룬다
   모듈 전용 설정(예: kis.yaml 의 minute)은 그 모듈이 read_config 로 읽어 자기 dataclass 로 바꾼다
+- 실전/모의 모드는 YAML 이 아니라 .env 의 TRADING_MODE(PAPER|LIVE)로 받는다 (2026-11-27 결정)
+  .env 는 Git 에 올리지 않으므로 저장소마다(mpp, mppx) 사람이 직접 정한다
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,6 +20,12 @@ import yaml
 
 # 저장소 루트의 config/ 폴더 (src/mps/common/config.py 기준 상위 3단계)
 DEFAULT_CONFIG_DIR: Path = Path(__file__).resolve().parents[3] / "config"
+
+# 저장소 루트의 .env (Git 제외). KIS 키와 실전/모의 모드를 담는다
+DEFAULT_ENV_FILE: Path = DEFAULT_CONFIG_DIR.parent / ".env"
+
+# 실전/모의 모드를 담는 .env 키 (값: PAPER | LIVE, 대소문자 무시)
+TRADING_MODE_ENV: str = "TRADING_MODE"
 
 # 데이터 루트를 바꿔 끼우는 환경변수 (테스트, mppx 처럼 다른 루트를 쓸 때)
 DATA_ROOT_ENV: str = "MPP_DATA_ROOT"
@@ -100,18 +109,49 @@ def load_paths(config_dir: Path | None = None) -> Paths:
 
 # ----- 실전/모의 -----
 
-def load_trading_mode(config_dir: Path | None = None) -> str:
-    """실전/모의 모드.
+def read_env_file(path: Path) -> dict[str, str]:
+    """KEY=VALUE 형식 파일을 읽는다. 주석·빈 줄은 건너뛰고, 값의 앞뒤 공백과 감싼 따옴표를 뗀다.
 
-    출력: "paper" 또는 "live". mode 항목이 없으면 "paper"
-    예외: 알 수 없는 값이면 실전으로 해석하지 않고 ConfigError
+    입력: path (.env 경로)
+    출력: dict (파일이 없으면 빈 dict). 값을 로그로 남기지 않는다
     """
-    data = read_config("trading_mode.yaml", config_dir)
-    # 항목이 없으면 모의. 실전은 사람이 이 파일에 live 라고 직접 써야만 켜진다 (CLAUDE.md 8절)
-    mode = data.get("mode", PAPER)
-    if not isinstance(mode, str) or mode.strip().lower() not in _TRADING_MODES:
-        raise ConfigError(f"mode 는 'paper' 또는 'live' 여야 합니다: {mode!r}")
-    return mode.strip().lower()
+    if not path.is_file():
+        return {}
+    values: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        # 빈 줄·주석·= 없는 줄은 건너뛴다
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        value = value.strip()
+        # KEY="값" 처럼 감싼 따옴표는 뗀다
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1].strip()
+        values[key.strip()] = value
+    return values
+
+
+def load_trading_mode(env_file: Path | None = None, environ: Mapping[str, str] | None = None) -> str:
+    """실전/모의 모드를 .env 의 TRADING_MODE 에서 읽는다.
+
+    입력: env_file (None 이면 저장소 루트 .env),
+          environ (None 이면 os.environ. 비어 있지 않은 TRADING_MODE 가 있으면 .env 보다 우선)
+    출력: "paper" 또는 "live". 값이 없거나 비어 있으면 "paper"
+    예외: PAPER/LIVE 가 아닌 값이면 실전으로 해석하지 않고 ConfigError
+    """
+    environment = os.environ if environ is None else environ
+    # 환경변수가 .env 보다 먼저다 (load_credentials 와 같은 순서. 테스트에서 바꿔 끼울 때)
+    raw = environment.get(TRADING_MODE_ENV, "").strip()
+    if not raw:
+        raw = read_env_file(env_file or DEFAULT_ENV_FILE).get(TRADING_MODE_ENV, "").strip()
+    # 값이 없으면 모의. 실전은 사람이 .env 에 LIVE 라고 직접 써야만 켜진다 (CLAUDE.md 8절)
+    if not raw:
+        return PAPER
+    mode = raw.lower()
+    if mode not in _TRADING_MODES:
+        raise ConfigError(f"{TRADING_MODE_ENV} 는 PAPER 또는 LIVE 여야 합니다: {raw!r}")
+    return mode
 
 
 # ----- 시장 운영 정보 -----

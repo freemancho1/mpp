@@ -5,7 +5,7 @@
 - 접근 토큰 발급과 파일 캐시, 호출 제한(APP KEY 하나당 하나), 재시도(지수 백오프)를 한곳에서 처리한다
 - 동기 클라이언트다. 실시간 엔진에서는 이벤트 루프 밖(asyncio.to_thread)에서만 부른다
 - 주문(POST)은 서버가 처리했을 수 있는 실패를 다시 보내지 않는다 (중복 주문 방지, KisOrderUnknownError)
-- 접속 서버는 trading_mode.yaml 의 mode 로 정한다 (기본 paper = 모의투자 서버)
+- 접속 서버는 .env 의 TRADING_MODE 로 정한다 (없으면 PAPER = 모의투자 서버)
 - 키·토큰 값은 로그·예외 메시지·repr 에 남기지 않는다
 """
 
@@ -23,12 +23,10 @@ from typing import Any
 
 import httpx
 
-from mps.common.config import DEFAULT_CONFIG_DIR, ConfigError, load_trading_mode, read_config
+# read_env_file 은 common.config 로 옮겼다. 기존 import 경로(mps.kis.rest)도 그대로 쓰이게 다시 내보낸다
+from mps.common.config import DEFAULT_ENV_FILE, ConfigError, load_trading_mode, read_config, read_env_file
 
 log = logging.getLogger(__name__)
-
-# 저장소 루트의 .env (Git 제외)
-DEFAULT_ENV_FILE: Path = DEFAULT_CONFIG_DIR.parent / ".env"
 
 ENV_APP_KEY: str = "KIS_APP_KEY"
 ENV_APP_SECRET: str = "KIS_APP_SECRET"
@@ -78,7 +76,7 @@ class KisCredentials:
 
 @dataclass(frozen=True)
 class KisSettings:
-    """config/kis.yaml + trading_mode.yaml. 시간 단위는 초."""
+    """config/kis.yaml + .env 의 TRADING_MODE. 시간 단위는 초."""
 
     mode: str
     rest_url: str
@@ -101,28 +99,6 @@ class KisResponse:
 
     body: dict[str, Any]
     tr_cont: str = ""
-
-
-def read_env_file(path: Path) -> dict[str, str]:
-    """KEY=VALUE 형식 파일을 읽는다. 주석·빈 줄은 건너뛰고, 값의 앞뒤 공백과 감싼 따옴표를 뗀다.
-
-    파일이 없으면 빈 dict. 값을 로그로 남기지 않는다.
-    """
-    if not path.is_file():
-        return {}
-    values: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        # 빈 줄·주석·= 없는 줄은 건너뛴다
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        value = value.strip()
-        # KEY="값" 처럼 감싼 따옴표는 뗀다
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1].strip()
-        values[key.strip()] = value
-    return values
 
 
 def load_credentials(env_file: Path | None = None, environ: Mapping[str, str] | None = None) -> KisCredentials:
@@ -157,13 +133,18 @@ def load_credentials(env_file: Path | None = None, environ: Mapping[str, str] | 
     return credentials
 
 
-def load_kis_settings(config_dir: Path | None = None) -> KisSettings:
-    """config/kis.yaml 을 읽고 trading_mode 에 맞는 서버를 고른다.
+def load_kis_settings(
+    config_dir: Path | None = None,
+    env_file: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> KisSettings:
+    """config/kis.yaml 을 읽고 .env 의 TRADING_MODE 에 맞는 서버를 고른다.
 
-    출력: KisSettings. mode 는 load_trading_mode 결과 (기본 paper)
+    입력: config_dir (None 이면 저장소 config/), env_file·environ (load_trading_mode 로 넘긴다)
+    출력: KisSettings. mode 는 load_trading_mode 결과 (없으면 paper)
     검증: 해당 mode 의 서버 주소 존재, 호출 한도·재시도 값은 양수
     """
-    mode = load_trading_mode(config_dir)
+    mode = load_trading_mode(env_file, environ)
     data = read_config("kis.yaml", config_dir)
     try:
         # 모드(paper/live)에 맞는 서버 주소를 고른다. 이 파일에서 모드를 바꾸지 않는다
