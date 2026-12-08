@@ -59,8 +59,10 @@ def test_full_flow(cli, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.fake.count("daily") == calls
 
     assert cli("universe", "--start", "2026-10-01", "--end", "2026-10-31") == 0
+    capsys.readouterr()
     assert cli("minute", "--start", "2026-10-20", "--end", "2026-10-20", "--dry-run") == 0
     assert cli.fake.count("minute") == 0          # --dry-run 은 KIS 분봉을 부르지 않는다
+    assert "시세 서버: paper (조회 전용" in capsys.readouterr().out   # .env 가 없으면 모의 서버
     assert cli("minute", "--start", "2026-10-20", "--end", "2026-10-20", "--ignore-blackout") == 0
 
     with open_store() as store:

@@ -3,6 +3,7 @@
 - 이 파일은 DB 를 모른다. 받고 해석하는 데까지만 하고, 저장은 daily.py·minute.py 가 한다
   (catalog probe 처럼 저장하지 않고 확인만 할 때도 같은 함수를 쓴다)
 - 시세 조회 TR 은 모의·실전 서버가 같다
+- 수집 모듈이 쓰는 KIS 클라이언트는 quote_client() 로 만든다: .env QUOTE_SERVER 서버, 이 파일의 TR 만 허용하는 조회 전용
 - 오류는 KisApiError 그대로 올린다. 하루치·한 종목치를 다 받지 못하면 부분 결과는 버린다
 """
 
@@ -10,13 +11,14 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
 from mps.common.timeutil import KST, kst
-from mps.kis.rest import KisRestClient
+from mps.kis.rest import KisRestClient, load_quote_credentials, load_quote_settings
 from mps.store.daily_bars import DAILY_COLUMNS
 from mps.store.minute_bars import MINUTE_COLUMNS
 
@@ -27,6 +29,8 @@ MINUTE_PATH: str = "/uapi/domestic-stock/v1/quotations/inquire-time-dailychartpr
 MINUTE_TR_ID: str = "FHKST03010230"      # 주식일별분봉조회: 과거 날짜의 1분봉
 DAILY_PATH: str = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
 DAILY_TR_ID: str = "FHKST03010100"       # 국내주식기간별시세 (일봉)
+# 수집 클라이언트가 보낼 수 있는 TR 전부. 실서버 키로 주문·계좌 조회가 나가지 않게 이 두 가지로 묶는다
+QUOTE_TR_IDS: frozenset[str] = frozenset({MINUTE_TR_ID, DAILY_TR_ID})
 
 # 응답 한 번의 최대 행 수 (KIS API 고정값)
 MINUTE_PAGE_SIZE: int = 120
@@ -80,6 +84,19 @@ def parse_minute_rows(rows: Iterable[dict[str, Any]], symbol: str, day: dt.date,
     frame["ts"] = pd.to_datetime(frame["ts"]).dt.tz_convert(KST)
     _check_ohlcv(frame, f"{symbol} {day}")
     return frame
+
+
+def quote_client(config_dir: Path | None = None, env_file: Path | None = None,
+                 environ: Mapping[str, str] | None = None) -> KisRestClient:
+    """시세 수집용 조회 전용 KIS 클라이언트를 만든다.
+
+    입력: config_dir·env_file·environ (load_quote_settings 로 넘긴다)
+    출력: KisRestClient (서버는 .env QUOTE_SERVER, 키는 load_quote_credentials, QUOTE_TR_IDS 만 허용)
+    예외: calls_enabled 가 꺼져 있으면 KisCallsDisabledError, 키가 없으면 ConfigError
+    """
+    settings = load_quote_settings(config_dir, env_file, environ)
+    credentials = load_quote_credentials(settings.mode, env_file, environ)
+    return KisRestClient(settings, credentials, allowed_get_tr_ids=QUOTE_TR_IDS)
 
 
 def fetch_minute_day(client: KisRestClient, symbol: str, day: dt.date,

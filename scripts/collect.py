@@ -1,4 +1,4 @@
-"""학습 데이터 수집 진입점 (모듈 1). KIS 모의투자 서버만 쓴다.
+"""학습 데이터 수집 진입점 (모듈 1). 시세는 .env QUOTE_SERVER 서버에서 조회 전용으로 받는다 (없으면 모의).
 
 순서대로 한 번씩 돌린다 (매일 장 마감 후 다시 돌리면 그날 것까지 이어 받는다)
   conda run -n ai_dev python scripts/collect.py master      # 종목 마스터 → instruments
@@ -42,6 +42,7 @@ if str(SRC) not in sys.path:
 from mps.collect import catalog  # noqa: E402
 from mps.collect.daily import daily_symbols, load_daily_settings, plan_daily, run_daily  # noqa: E402
 from mps.collect.master import collect_master  # noqa: E402
+from mps.collect.quotes import quote_client  # noqa: E402
 from mps.collect.minute import (  # noqa: E402
     MinuteSettings,
     load_minute_settings,
@@ -63,7 +64,7 @@ from mps.common.config import load_paths  # noqa: E402
 from mps.common.log import setup_logging  # noqa: E402
 from mps.common.timeutil import now_kst  # noqa: E402
 from mps.kis.master import load_master_sources  # noqa: E402
-from mps.kis.rest import KisApiError, KisRestClient, load_credentials, load_kis_settings  # noqa: E402
+from mps.kis.rest import KisApiError, KisRestClient, load_quote_settings  # noqa: E402
 from mps.store import Store, open_store  # noqa: E402
 from mps.store.targets import SOURCES  # noqa: E402
 
@@ -81,18 +82,29 @@ def require_calls_enabled() -> None:
     kis.yaml calls_enabled 는 APP KEY 를 쓰는 저장소 하나만 true 다 (2026-11-25: mppx).
     마스터 다운로드는 APP KEY 를 쓰지 않지만, "꺼진 저장소는 아무것도 수집하지 않는다"로 규칙을 단순하게 둔다.
     """
-    if not load_kis_settings().calls_enabled:
+    if not load_quote_settings().calls_enabled:
         sys.exit("이 저장소는 KIS 호출이 꺼져 있습니다 (config/kis.yaml calls_enabled: false). "
                  "지금은 mppx 에서 수집한다")
 
 
 def default_client() -> KisRestClient:
-    """.env 키로 모의투자 서버 클라이언트를 만든다. 모의가 아니거나 호출이 꺼져 있으면 멈춘다 (CLAUDE.md 8절)."""
+    """.env QUOTE_SERVER 서버의 시세 조회 전용 클라이언트를 만든다. 호출이 꺼져 있으면 멈춘다.
+
+    2026-12-08 결정: 시세는 실서버에서 받아도 되지만 조회 전용으로만 연다 (CLAUDE.md 8절).
+    """
     require_calls_enabled()
-    settings = load_kis_settings()
-    if settings.mode != "paper":
-        sys.exit(f"수집은 모의투자 서버에서만 돌린다 (trading_mode={settings.mode})")
-    return KisRestClient(settings, load_credentials())
+    client = quote_client()
+    # 수집은 시세 조회만 한다. 조회 전용이 아닌 클라이언트로는 어느 서버든 돌리지 않는다
+    if not client.read_only:
+        client.close()
+        sys.exit("수집은 조회 전용 KIS 클라이언트로만 돌린다")
+    return client
+
+
+def quote_server_line() -> str:
+    """지금 설정의 시세 서버 한 줄 (설정만 읽고 KIS 는 부르지 않는다). 예: 시세 서버: live (조회 전용, 초당 5회)."""
+    settings = load_quote_settings()
+    return f"시세 서버: {settings.mode} (조회 전용, 초당 {settings.requests_per_second:g}회)"
 
 
 # ----- KIS 를 부르는 단계 -----
@@ -123,7 +135,12 @@ def cmd_daily(args: argparse.Namespace, store: Store, make_client: ClientFactory
         pending = pending[:args.max_symbols]
     # 1년치 ≈ 종목당 3호출 (100일씩)
     calls = len(pending) * ((end - start).days // 140 + 1)
-    print(f"일봉 {start}~{end}: 대상 {len(symbols)}종목, 이번에 받을 {len(pending)}종목 (호출 약 {calls}번)")
+    server = quote_server_line()
+    minutes = calls / load_quote_settings().requests_per_second / 60
+    message = (f"일봉 {start}~{end}: 대상 {len(symbols)}종목, 이번에 받을 {len(pending)}종목 "
+               f"(호출 약 {calls}번, 약 {minutes:.0f}분) / {server}")
+    print(message)
+    log.info(message)
     if args.dry_run or not pending:
         return 0
     with make_client() as client:
@@ -180,10 +197,11 @@ def _minute_plan(args: argparse.Namespace, store: Store, client: KisRestClient |
     total = len(tasks)
     if args.max_tasks is not None:
         tasks = tasks[:args.max_tasks]
-    rps = load_kis_settings().requests_per_second
+    rps = load_quote_settings().requests_per_second
     hours = len(tasks) * 4 / rps / 3600   # 종목·날짜당 약 4호출
     message = (f"분봉: 대상 {len(symbols)}종목, 거래일 {len(days)} ({days[0] if days else '-'}~"
-               f"{days[-1] if days else '-'}), 남은 종목·날짜 {total}, 이번 실행 {len(tasks)} (약 {hours:.1f}시간)")
+               f"{days[-1] if days else '-'}), 남은 종목·날짜 {total}, 이번 실행 {len(tasks)} (약 {hours:.1f}시간)"
+               f" / {quote_server_line()}")
     print(message)
     log.info(message)
     if client is None or not tasks:
@@ -287,6 +305,7 @@ def cmd_catalog(args: argparse.Namespace, store: Store, make_client: ClientFacto
         print(f"종목코드 형식이 잘못되었습니다: {args.symbol}")
         return 1
     day = args.day or last_complete_day(now_kst(), load_minute_settings().blackout_end)
+    print(quote_server_line())
     with make_client() as client:
         result = catalog.probe(client, store, args.symbol, day, load_minute_settings())
     name = result.instrument.get("name", "마스터에 없음")
