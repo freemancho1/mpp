@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from mps.common.calendar import TradingCalendar
-from mps.common.config import ConfigError, load_market, load_paths, load_trading_mode, parse_hhmm
+from mps.common.config import ConfigError, load_market, load_paths, load_quote_server, load_trading_mode, parse_hhmm
 from mps.common.timeutil import KST, NaiveDatetimeError, from_epoch_ns, kst, kst_date, to_epoch_ns, to_kst
 
 
@@ -97,6 +97,19 @@ def test_trading_mode_environment_overrides_env_file(tmp_path: Path) -> None:
     env.write_text("TRADING_MODE=LIVE\n", encoding="utf-8")
     assert load_trading_mode(env, environ={"TRADING_MODE": "paper"}) == "paper"
     assert load_trading_mode(env, environ={"TRADING_MODE": " "}) == "live"
+
+
+def test_quote_server_is_separate_from_trading_mode(tmp_path: Path) -> None:
+    """QUOTE_SERVER 는 TRADING_MODE 와 따로 읽는다. 없으면 모의, 알 수 없는 값은 오류 (2026-12-08 결정)."""
+    assert load_quote_server() == "paper"                                # .env 없음
+    env = tmp_path / ".env"
+    env.write_text("TRADING_MODE=PAPER\nQUOTE_SERVER=LIVE\n", encoding="utf-8")
+    assert load_quote_server(env, environ={}) == "live"
+    assert load_trading_mode(env, environ={}) == "paper"                 # 주문 서버는 그대로 모의
+    assert load_quote_server(env, environ={"QUOTE_SERVER": "paper"}) == "paper"
+    env.write_text("QUOTE_SERVER=REAL\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_quote_server(env, environ={})
 
 
 # ----- 캘린더 -----

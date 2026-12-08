@@ -17,11 +17,14 @@ from mps.kis.rest import (
     KisCredentials,
     KisOrderUnknownError,
     KisRateLimitError,
+    KisReadOnlyError,
     KisRestClient,
     RateLimiter,
     TokenStore,
     load_credentials,
     load_kis_settings,
+    load_quote_credentials,
+    load_quote_settings,
     read_env_file,
 )
 from mps.common.config import ConfigError
@@ -54,13 +57,14 @@ def _token_response(expires_in: int = 86400) -> httpx.Response:
 
 
 def _client(tmp_path: Path, handler: Callable[[httpx.Request], httpx.Response], ft: FakeTime | None = None,
-            **overrides: object) -> KisRestClient:
+            allowed_get_tr_ids: frozenset[str] | None = None, **overrides: object) -> KisRestClient:
     # 테스트는 가짜 서버만 부르므로 저장소 설정(calls_enabled)과 관계없이 켠다
     settings = dataclasses.replace(load_kis_settings(), token_cache_dir=tmp_path / "tok", calls_enabled=True,
                                    **overrides)
     ft = ft or FakeTime()
     http = httpx.Client(base_url=settings.rest_url, transport=httpx.MockTransport(handler))
-    return KisRestClient(settings, CREDS, http=http, clock=ft.clock, sleep=ft.sleep, monotonic=ft.clock)
+    return KisRestClient(settings, CREDS, http=http, clock=ft.clock, sleep=ft.sleep, monotonic=ft.clock,
+                         allowed_get_tr_ids=allowed_get_tr_ids)
 
 
 class Router:
@@ -407,3 +411,81 @@ def test_network_error_during_token_issue_is_kis_api_error(tmp_path: Path) -> No
     with pytest.raises(KisApiError) as e2:
         client.approval_key()
     assert e2.value.code == "network"
+
+
+# ----- 시세 서버 (조회 전용, 2026-12-08 결정) -----
+
+QUOTE_TR = "FHKST03010100"
+ORDER_PATH = "/uapi/domestic-stock/v1/trading/order-cash"
+
+
+def test_quote_settings_follow_quote_server_not_trading_mode(tmp_path: Path) -> None:
+    """시세 서버는 QUOTE_SERVER 로 고르고, 서버별 호출 한도를 쓴다. 주문 서버 설정은 그대로 모의다."""
+    env = tmp_path / ".env"
+    env.write_text("TRADING_MODE=PAPER\nQUOTE_SERVER=LIVE\n", encoding="utf-8")
+    quote = load_quote_settings(env_file=env, environ={})
+    trading = load_kis_settings(env_file=env, environ={})
+    assert quote.mode == "live" and not quote.rest_url.startswith("https://openapivts.")
+    assert trading.mode == "paper" and trading.rest_url.startswith("https://openapivts.")
+    assert quote.requests_per_second > trading.requests_per_second
+    assert load_quote_settings().mode == "paper"                         # .env 없으면 모의
+
+
+def test_quote_credentials_never_carry_account(tmp_path: Path) -> None:
+    """시세 키에는 계좌가 없다. live 는 KIS_QUOTE_* 를, paper 는 기존 모의 키를 읽는다."""
+    env = tmp_path / ".env"
+    env.write_text(f"KIS_APP_KEY=PAPERKEY\nKIS_APP_SECRET=PAPERSECRET\nKIS_ACCOUNT_NO=50123456\n"
+                   f"KIS_ACCOUNT_PRODUCT_CODE=01\nKIS_QUOTE_APP_KEY={APP_KEY}\nKIS_QUOTE_APP_SECRET={APP_SECRET}\n",
+                   encoding="utf-8")
+    live = load_quote_credentials("live", env, environ={})
+    assert (live.app_key, live.app_secret, live.account_no, live.account_product_code) == (APP_KEY, APP_SECRET, "", "")
+    paper = load_quote_credentials("paper", env, environ={})
+    assert (paper.app_key, paper.account_no) == ("PAPERKEY", "")
+    assert APP_KEY not in repr(live) and APP_SECRET not in repr(live)
+
+
+def test_live_quote_credentials_required(tmp_path: Path) -> None:
+    """QUOTE_SERVER=LIVE 인데 시세 키가 없으면 모의 키로 대신하지 않고 멈춘다."""
+    env = tmp_path / ".env"
+    env.write_text("KIS_APP_KEY=PAPERKEY\nKIS_APP_SECRET=PAPERSECRET\n", encoding="utf-8")
+    with pytest.raises(ConfigError) as info:
+        load_quote_credentials("live", env, environ={})
+    assert "PAPERKEY" not in str(info.value)
+
+
+def test_live_client_requires_read_only(tmp_path: Path) -> None:
+    """실전 서버 클라이언트는 허용 목록 없이 만들 수 없다 (주문이 실전 계좌로 나갈 길을 막는다)."""
+    router = Router({"/oauth2/tokenP": [_token_response()]})
+    with pytest.raises(KisReadOnlyError):
+        _client(tmp_path, router, mode="live")
+    assert router.requests == []
+    assert _client(tmp_path, router, mode="live", allowed_get_tr_ids=frozenset({QUOTE_TR})).read_only
+
+
+@pytest.mark.parametrize("call", ["post", "other_get", "approval"])
+def test_read_only_client_blocks_before_sending(tmp_path: Path, call: str) -> None:
+    """조회 전용 클라이언트는 주문·접속키·목록 밖 조회를 HTTP 를 하나도 보내기 전에 막는다 (토큰 발급도 없음)."""
+    router = Router({"/oauth2/tokenP": [_token_response()], ORDER_PATH: [httpx.Response(200, json=OK_BODY)],
+                     PRICE_PATH: [httpx.Response(200, json=OK_BODY)],
+                     "/oauth2/Approval": [httpx.Response(200, json={"approval_key": "K"})]})
+    client = _client(tmp_path, router, mode="live", allowed_get_tr_ids=frozenset({QUOTE_TR}))
+    with pytest.raises(KisReadOnlyError):
+        if call == "post":
+            client.post(ORDER_PATH, QUOTE_TR, {"PDNO": "005930"})        # 허용 TR 이어도 POST 는 안 된다
+        elif call == "other_get":
+            client.get(PRICE_PATH, "FHKST01010100", {})
+        else:
+            client.approval_key()
+    assert router.requests == [] and client.calls == 0
+
+
+def test_read_only_client_allows_listed_get(tmp_path: Path) -> None:
+    router = Router({"/oauth2/tokenP": [_token_response()], PRICE_PATH: [httpx.Response(200, json=OK_BODY)]})
+    client = _client(tmp_path, router, mode="live", allowed_get_tr_ids=frozenset({QUOTE_TR}))
+    assert client.get(PRICE_PATH, QUOTE_TR, {}).body["rt_cd"] == "0"
+    assert router.count(PRICE_PATH) == 1
+
+
+def test_read_only_error_is_not_kis_api_error() -> None:
+    """수집 단계가 KisApiError 를 종목 오류로 삼키고 계속 도는 일이 없게 다른 계열로 둔다."""
+    assert not issubclass(KisReadOnlyError, KisApiError)

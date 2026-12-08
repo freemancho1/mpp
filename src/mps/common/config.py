@@ -5,6 +5,7 @@
   모듈 전용 설정(예: kis.yaml 의 minute)은 그 모듈이 read_config 로 읽어 자기 dataclass 로 바꾼다
 - 실전/모의 모드는 YAML 이 아니라 .env 의 TRADING_MODE(PAPER|LIVE)로 받는다 (2026-11-27 결정)
   .env 는 Git 에 올리지 않으므로 저장소마다(mpp, mppx) 사람이 직접 정한다
+- 시세 수집 서버는 주문 서버와 따로 .env 의 QUOTE_SERVER(PAPER|LIVE)로 받는다 (2026-12-08 결정)
 """
 
 from __future__ import annotations
@@ -26,6 +27,9 @@ DEFAULT_ENV_FILE: Path = DEFAULT_CONFIG_DIR.parent / ".env"
 
 # 실전/모의 모드를 담는 .env 키 (값: PAPER | LIVE, 대소문자 무시)
 TRADING_MODE_ENV: str = "TRADING_MODE"
+
+# 시세 수집 서버를 담는 .env 키 (값: PAPER | LIVE, 대소문자 무시). 주문 서버(TRADING_MODE)와 따로 정한다
+QUOTE_SERVER_ENV: str = "QUOTE_SERVER"
 
 # 데이터 루트를 바꿔 끼우는 환경변수 (테스트, mppx 처럼 다른 루트를 쓸 때)
 DATA_ROOT_ENV: str = "MPP_DATA_ROOT"
@@ -140,17 +144,31 @@ def load_trading_mode(env_file: Path | None = None, environ: Mapping[str, str] |
     출력: "paper" 또는 "live". 값이 없거나 비어 있으면 "paper"
     예외: PAPER/LIVE 가 아닌 값이면 실전으로 해석하지 않고 ConfigError
     """
+    return _read_server_choice(TRADING_MODE_ENV, env_file, environ)
+
+
+def load_quote_server(env_file: Path | None = None, environ: Mapping[str, str] | None = None) -> str:
+    """시세 수집(조회 전용)에 쓸 서버를 .env 의 QUOTE_SERVER 에서 읽는다.
+
+    입력·출력·예외: load_trading_mode 와 같다 (키 이름만 QUOTE_SERVER)
+    주문 서버(TRADING_MODE)와 관계없다. LIVE 여도 수집 모듈은 허용한 시세 TR 만 부른다 (2026-12-08 결정)
+    """
+    return _read_server_choice(QUOTE_SERVER_ENV, env_file, environ)
+
+
+def _read_server_choice(key: str, env_file: Path | None, environ: Mapping[str, str] | None) -> str:
+    """환경변수 → .env 순서로 key 를 읽어 "paper"/"live" 로 바꾼다. 없으면 "paper"."""
     environment = os.environ if environ is None else environ
     # 환경변수가 .env 보다 먼저다 (load_credentials 와 같은 순서. 테스트에서 바꿔 끼울 때)
-    raw = environment.get(TRADING_MODE_ENV, "").strip()
+    raw = environment.get(key, "").strip()
     if not raw:
-        raw = read_env_file(env_file or DEFAULT_ENV_FILE).get(TRADING_MODE_ENV, "").strip()
-    # 값이 없으면 모의. 실전은 사람이 .env 에 LIVE 라고 직접 써야만 켜진다 (CLAUDE.md 8절)
+        raw = read_env_file(env_file or DEFAULT_ENV_FILE).get(key, "").strip()
+    # 값이 없으면 모의. 실전 서버는 사람이 .env 에 LIVE 라고 직접 써야만 쓴다 (CLAUDE.md 8절)
     if not raw:
         return PAPER
     mode = raw.lower()
     if mode not in _TRADING_MODES:
-        raise ConfigError(f"{TRADING_MODE_ENV} 는 PAPER 또는 LIVE 여야 합니다: {raw!r}")
+        raise ConfigError(f"{key} 는 PAPER 또는 LIVE 여야 합니다: {raw!r}")
     return mode
 
 

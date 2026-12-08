@@ -6,6 +6,8 @@
 - 동기 클라이언트다. 실시간 엔진에서는 이벤트 루프 밖(asyncio.to_thread)에서만 부른다
 - 주문(POST)은 서버가 처리했을 수 있는 실패를 다시 보내지 않는다 (중복 주문 방지, KisOrderUnknownError)
 - 접속 서버는 .env 의 TRADING_MODE 로 정한다 (없으면 PAPER = 모의투자 서버)
+- 시세 수집용 조회 전용 클라이언트는 .env 의 QUOTE_SERVER 로 서버를 따로 정한다 (2026-12-08 결정)
+  load_quote_settings + load_quote_credentials + allowed_get_tr_ids. 실전 서버는 조회 전용으로만 열린다
 - 키·토큰 값은 로그·예외 메시지·repr 에 남기지 않는다
 """
 
@@ -24,7 +26,16 @@ from typing import Any
 import httpx
 
 # read_env_file 은 common.config 로 옮겼다. 기존 import 경로(mps.kis.rest)도 그대로 쓰이게 다시 내보낸다
-from mps.common.config import DEFAULT_ENV_FILE, ConfigError, load_trading_mode, read_config, read_env_file
+from mps.common.config import (
+    DEFAULT_ENV_FILE,
+    LIVE,
+    PAPER,
+    ConfigError,
+    load_quote_server,
+    load_trading_mode,
+    read_config,
+    read_env_file,
+)
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +43,9 @@ ENV_APP_KEY: str = "KIS_APP_KEY"
 ENV_APP_SECRET: str = "KIS_APP_SECRET"
 ENV_ACCOUNT_NO: str = "KIS_ACCOUNT_NO"
 ENV_ACCOUNT_PRODUCT_CODE: str = "KIS_ACCOUNT_PRODUCT_CODE"
+# 시세 수집 전용 키 (실전 계좌의 APP KEY). QUOTE_SERVER=LIVE 일 때만 읽는다. 계좌번호는 두지 않는다
+ENV_QUOTE_APP_KEY: str = "KIS_QUOTE_APP_KEY"
+ENV_QUOTE_APP_SECRET: str = "KIS_QUOTE_APP_SECRET"
 
 # KIS 게이트웨이 응답 코드
 RATE_LIMIT_CODE: str = "EGW00201"  # 초당 거래건수 초과
@@ -58,6 +72,14 @@ class KisRateLimitError(KisApiError):
 
 class KisOrderUnknownError(KisApiError):
     """주문 요청을 보냈지만 결과를 모를 때 (응답 시간 초과, 코드 없는 5xx 등). 다시 보내지 말고 주문 조회로 확인한다."""
+
+
+class KisReadOnlyError(RuntimeError):
+    """조회 전용 클라이언트로 주문·접속키 발급·허용 목록 밖 조회를 하려 할 때, 또는 실전 서버 클라이언트를
+    허용 목록 없이 만들려 할 때 발생한다. 요청은 서버로 나가지 않는다.
+
+    KisApiError 를 상속하지 않는다: 수집 단계가 종목 오류로 삼키고 계속 돌지 않고 바로 멈추게 하려는 것이다.
+    """
 
 
 class KisCallsDisabledError(ConfigError):
@@ -108,13 +130,7 @@ def load_credentials(env_file: Path | None = None, environ: Mapping[str, str] | 
     출력: KisCredentials
     검증: APP KEY·SECRET 필수, 계좌번호는 비었거나 8자리 숫자, 상품코드는 비었거나 2자리 숫자
     """
-    values = read_env_file(env_file or DEFAULT_ENV_FILE)
-    environment = os.environ if environ is None else environ
-    # 환경변수에 값이 있으면 .env 보다 먼저 쓴다 (테스트·다른 계좌로 바꿔 끼울 때)
-    for key in (ENV_APP_KEY, ENV_APP_SECRET, ENV_ACCOUNT_NO, ENV_ACCOUNT_PRODUCT_CODE):
-        if environment.get(key, "").strip():
-            values[key] = environment[key].strip()
-
+    values = _env_values((ENV_APP_KEY, ENV_APP_SECRET, ENV_ACCOUNT_NO, ENV_ACCOUNT_PRODUCT_CODE), env_file, environ)
     credentials = KisCredentials(
         app_key=values.get(ENV_APP_KEY, ""),
         app_secret=values.get(ENV_APP_SECRET, ""),
@@ -133,6 +149,39 @@ def load_credentials(env_file: Path | None = None, environ: Mapping[str, str] | 
     return credentials
 
 
+def load_quote_credentials(mode: str, env_file: Path | None = None,
+                           environ: Mapping[str, str] | None = None) -> KisCredentials:
+    """시세 수집(조회 전용)용 키를 읽는다. 계좌 칸은 늘 비운다 (조회에 계좌가 필요 없고, 실전 계좌번호를 들고 다니지 않게).
+
+    입력: mode (load_quote_settings 결과의 mode: "paper" | "live"), env_file·environ (load_credentials 와 같은 순서)
+    출력: KisCredentials (account_no·account_product_code 는 빈 값)
+          paper → KIS_APP_KEY/SECRET (모의 키, 지금까지와 같다), live → KIS_QUOTE_APP_KEY/SECRET (실전 키)
+    예외: 해당 키가 비어 있으면 ConfigError (값은 메시지에 넣지 않는다)
+    """
+    if mode == PAPER:
+        paper = load_credentials(env_file, environ)
+        return KisCredentials(app_key=paper.app_key, app_secret=paper.app_secret)
+    if mode != LIVE:
+        raise ConfigError(f"알 수 없는 시세 서버: {mode!r}")
+    values = _env_values((ENV_QUOTE_APP_KEY, ENV_QUOTE_APP_SECRET), env_file, environ)
+    credentials = KisCredentials(app_key=values.get(ENV_QUOTE_APP_KEY, ""),
+                                 app_secret=values.get(ENV_QUOTE_APP_SECRET, ""))
+    if not credentials.app_key or not credentials.app_secret:
+        raise ConfigError(f"QUOTE_SERVER=LIVE 인데 {ENV_QUOTE_APP_KEY}, {ENV_QUOTE_APP_SECRET} 가 비어 있습니다 (.env 확인)")
+    return credentials
+
+
+def _env_values(keys: tuple[str, ...], env_file: Path | None, environ: Mapping[str, str] | None) -> dict[str, str]:
+    """.env 값에 비어 있지 않은 환경변수를 덮어쓴 dict (keys 에 든 것만 덮어쓴다)."""
+    values = read_env_file(env_file or DEFAULT_ENV_FILE)
+    environment = os.environ if environ is None else environ
+    # 환경변수에 값이 있으면 .env 보다 먼저 쓴다 (테스트·다른 계좌로 바꿔 끼울 때)
+    for key in keys:
+        if environment.get(key, "").strip():
+            values[key] = environment[key].strip()
+    return values
+
+
 def load_kis_settings(
     config_dir: Path | None = None,
     env_file: Path | None = None,
@@ -144,17 +193,36 @@ def load_kis_settings(
     출력: KisSettings. mode 는 load_trading_mode 결과 (없으면 paper)
     검증: 해당 mode 의 서버 주소 존재, 호출 한도·재시도 값은 양수
     """
-    mode = load_trading_mode(env_file, environ)
-    data = read_config("kis.yaml", config_dir)
+    return _build_settings(read_config("kis.yaml", config_dir), load_trading_mode(env_file, environ))
+
+
+def load_quote_settings(
+    config_dir: Path | None = None,
+    env_file: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> KisSettings:
+    """시세 수집용 설정. 서버만 .env 의 QUOTE_SERVER 로 고르고 나머지는 load_kis_settings 와 같다.
+
+    입력·검증: load_kis_settings 와 같다
+    출력: KisSettings. mode 는 시세 서버 ("paper" | "live"), requests_per_second 는 그 서버 값
+    이 설정으로 만든 클라이언트는 allowed_get_tr_ids 를 줘야 한다 (live 는 없으면 생성 거부)
+    """
+    return _build_settings(read_config("kis.yaml", config_dir), load_quote_server(env_file, environ))
+
+
+def _build_settings(data: Mapping[str, Any], mode: str) -> KisSettings:
+    """kis.yaml 내용과 서버(mode)로 KisSettings 를 만든다. 호출 한도는 서버별 값이 있으면 그것을 쓴다."""
     try:
         # 모드(paper/live)에 맞는 서버 주소를 고른다. 이 파일에서 모드를 바꾸지 않는다
         server = data["servers"][mode]
         rest, token = data["rest"], data["token"]
+        # 호출 한도는 서버마다 다르다 (모의 실측 초당 약 1회, 실전은 KIS 안내 약 20회). 없으면 rest 의 기본값
+        rate = server.get("requests_per_second", rest["requests_per_second"])
         settings = KisSettings(
             mode=mode,
             rest_url=str(server["rest"]),
             ws_url=str(server["ws"]),
-            requests_per_second=float(rest["requests_per_second"]),
+            requests_per_second=float(rate),
             timeout_seconds=float(rest["timeout_seconds"]),
             max_retries=int(rest["max_retries"]),
             backoff_base_seconds=float(rest["backoff_base_seconds"]),
@@ -251,20 +319,28 @@ class KisRestClient:
     """KIS REST 호출 창구. 모든 호출이 하나의 RateLimiter 를 거친다.
 
     입력: settings, credentials, http (None 이면 settings.rest_url 로 httpx.Client 생성. 테스트는 MockTransport 주입),
-          clock (epoch 초, 토큰 만료 판단), sleep, monotonic (호출 간격)
+          clock (epoch 초, 토큰 만료 판단), sleep, monotonic (호출 간격),
+          allowed_get_tr_ids (주어지면 조회 전용: 이 TR ID 의 GET 과 토큰 발급만 보낸다. 나머지는 KisReadOnlyError)
     calls: 실제로 보낸 HTTP 요청 수 (토큰 발급 포함)
+    예외: 실전 서버(mode=live) 설정인데 allowed_get_tr_ids 가 없으면 KisReadOnlyError
+          (2026-12-08 결정: 실전 서버는 수집 모듈의 시세 조회에만 쓴다. CLAUDE.md 8절)
     """
 
     def __init__(self, settings: KisSettings, credentials: KisCredentials, http: httpx.Client | None = None,
                  clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep,
-                 monotonic: Callable[[], float] = time.monotonic) -> None:
+                 monotonic: Callable[[], float] = time.monotonic,
+                 allowed_get_tr_ids: frozenset[str] | None = None) -> None:
         # 같은 APP KEY 로 두 저장소(mpp, mppx)가 동시에 부르면 호출 한도를 넘는다. 꺼진 저장소는 시작부터 막는다
         if not settings.calls_enabled:
             raise KisCallsDisabledError(
                 "이 저장소는 KIS 호출이 꺼져 있습니다 (config/kis.yaml calls_enabled: false). "
                 "APP KEY 는 지금 다른 저장소(mppx)가 쓴다")
+        # 실전 서버는 조회 전용으로만 연다. 주문이 실전 계좌로 나가는 길을 코드에서 막는다
+        if settings.mode == LIVE and not allowed_get_tr_ids:
+            raise KisReadOnlyError("실전 서버 클라이언트는 조회 전용(allowed_get_tr_ids)으로만 만든다")
         self.settings = settings
         self._credentials = credentials
+        self._allowed_get_tr_ids = None if allowed_get_tr_ids is None else frozenset(allowed_get_tr_ids)
         self._http = http or httpx.Client(base_url=settings.rest_url, timeout=settings.timeout_seconds)
         self._clock = clock
         self._sleep = sleep
@@ -286,6 +362,18 @@ class KisRestClient:
     @property
     def credentials(self) -> KisCredentials:
         return self._credentials
+
+    @property
+    def read_only(self) -> bool:
+        """조회 전용 클라이언트인지 (allowed_get_tr_ids 가 주어졌는지)."""
+        return self._allowed_get_tr_ids is not None
+
+    def _check_allowed(self, method: str, tr_id: str) -> None:
+        """조회 전용이면 허용 목록 밖 요청을 보내기 전에 막는다."""
+        if self._allowed_get_tr_ids is None:
+            return
+        if method != "GET" or tr_id not in self._allowed_get_tr_ids:
+            raise KisReadOnlyError(f"조회 전용 클라이언트({self.settings.mode})에서 허용하지 않는 요청: {method} {tr_id}")
 
     # ----- 토큰 -----
 
@@ -343,7 +431,9 @@ class KisRestClient:
         self._store.clear()
 
     def approval_key(self) -> str:
-        """WebSocket 접속키를 발급한다 (캐시하지 않는다)."""
+        """WebSocket 접속키를 발급한다 (캐시하지 않는다). 조회 전용 클라이언트에서는 KisReadOnlyError."""
+        # 실시간 시세·체결 통보는 거래 모듈 몫이다. 조회 전용(시세 수집)에는 필요 없다
+        self._check_allowed("WS", "Approval")
         response = self._post_auth("/oauth2/Approval", {"grant_type": "client_credentials",
                                                         "appkey": self._credentials.app_key,
                                                         "secretkey": self._credentials.app_secret}, "Approval")
@@ -374,6 +464,8 @@ class KisRestClient:
     def _request(self, method: str, path: str, tr_id: str, params: Mapping[str, str] | None = None,
                  body: Mapping[str, str] | None = None, tr_cont: str = "") -> KisResponse:
         """GET·POST 공통 호출. 재시도 규칙은 get·post docstring 참조."""
+        # 토큰 발급보다 먼저 검사한다: 허용하지 않는 요청은 어떤 HTTP 도 보내지 않는다
+        self._check_allowed(method, tr_id)
         is_post = method == "POST"
         token_retried = False
         attempt = 0
