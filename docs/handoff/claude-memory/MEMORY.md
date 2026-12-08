@@ -1,0 +1,10 @@
+- [Reset 2026-11-25](reset-2026-11-25.md) — repo reset to 4 modules + SQLite CRUD store; only collect built; next steps
+- [mpp vs mppx](mpp-vs-mppx.md) — mpp = Claude's code; mppx abandoned 2026-12-08, report mpp only
+- [mppx dropped](mppx-first-plan.md) — 2026-12-08: work only in mpp; user flips calls_enabled (mppx false, mpp true)
+- [Tethering, small units](tethering-small-units.md) — intermittent connection; split long tasks into tested, committed stages
+- [Review findings decided](review-findings-pending.md) — 2026-10-22: label min win return, small wins neutral for loss streak, breakeven retune later
+- [Data first](feedback-data-first.md) — no paper trading until data collected + models trained
+- [Korean always](feedback-korean-always.md) — every reply in Korean, no exceptions
+- [Hands-on notebooks](feedback-hands-on-notebooks.md) — user types/runs complete notebook cells; new features built in notebooks first
+- [Collect run 2026-12-08](collect-run-2026-12-08.md) — first real KIS run: master ok, daily running/resumable, then universe → minute
+- [Live quotes](live-quotes-2026-12-08.md) — QUOTE_SERVER=LIVE in use: quotes from live server read-only at 8/s, orders paper

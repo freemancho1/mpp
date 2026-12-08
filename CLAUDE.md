@@ -10,6 +10,7 @@
 - MPP(Muse Pulse Project)의 시스템 MPS(Muse Pulse System)를 개발한다. 한국 주식 데이트레이딩 자동매매 (15:15 전량 청산, 오버나이트 없음)
 - 4개 모듈을 **하나씩 차례로** 만든다: 수집(`collect`) → 학습(`train`) → 거래(`trade`) → 통계(`stats`)
   - 2026-11-25 리셋 기준 진행: 수집 모듈만 있다. 다음 모듈은 사용자가 요청할 때 시작한다
+  - 진행 상황을 물으면 `docs/handoff/` 의 가장 최근 문서를 먼저 읽고 답한다 (2026-12-08 OS 재설치 전 인수인계)
 - 모듈끼리는 `src/mps/store/` 저장소(SQLite)를 거쳐 데이터를 주고받는다
 - 브로커: 한국투자증권 KIS Open API. 모의투자 키만 쓴다
 - **mpp = Claude가 만든 코드, mppx(`~/projects/mppx`) = 개발자가 mpp 를 보며 직접 쓰고 시험하는 코드**
