@@ -216,3 +216,33 @@ def test_collect_log_keys_and_latest(store: Store) -> None:
     assert log.latest_ok_date("daily", "005930") == DAY
     assert log.latest_ok_date("daily", "000660") is None
     assert [row["symbol"] for row in log.recent_errors("minute")] == ["035420"]
+
+
+# ----- 2단계: 학습 테이블 -----
+
+def test_train_runs_and_backtest_trades(store) -> None:
+    import datetime as dt
+
+    import pandas as pd
+
+    from mps.common.timeutil import kst
+
+    day = dt.date(2026, 3, 3)
+    store.train_runs.record_run("r1", "compare", "A", "h1", {"x": 1}, day, day, 3, 1,
+                                {"net_pnl": 10.0, "profit_factor": float("inf")}, model_path="models/r1.joblib")
+    store.train_runs.record_run("r2", "compare", "B", "h1", {"x": 1}, day, day, 3, 2, {"net_pnl": -5.0})
+    runs = store.train_runs.runs("compare")
+    assert [run["run_id"] for run in runs] == ["r1", "r2"]
+    assert runs[0]["metrics"]["profit_factor"] == "inf" and runs[0]["config"] == {"x": 1}
+    assert store.train_runs.config_count() == 2
+    with pytest.raises(ValueError):
+        store.train_runs.record_run("r3", "other", "A", "h1", {}, day, day, 0, 0, {})
+    trades = pd.DataFrame([{
+        "fold": 0, "symbol": "AAA", "date": day, "entry_ts": pd.Timestamp(kst(day, dt.time(10, 1))),
+        "exit_ts": pd.Timestamp(kst(day, dt.time(11, 0))), "entry_price": 10_010, "exit_price": 10_200,
+        "qty": 10, "net_pnl": 1_500, "net_ret": 0.015, "exit_reason": "trail", "exp_ret": 0.002}])
+    assert store.backtest_trades.upsert_frame("r1", trades) == 1
+    back = store.backtest_trades.read_frame("r1")
+    assert back.iloc[0]["entry_ts"] == kst(day, dt.time(10, 1)) and back.iloc[0]["date"] == day
+    assert store.backtest_trades.count({"run_id": "r1"}) == 1
+    assert store.backtest_trades.read_frame("r2").empty

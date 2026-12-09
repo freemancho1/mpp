@@ -15,6 +15,8 @@
 - daily_bars   : 일봉                 (store/daily_bars.py)
 - minute_bars  : 1분봉                (store/minute_bars.py)
 - collect_log  : 수집 결과 기록       (store/collect_log.py)
+- train_runs   : 학습 실행 기록       (store/train_runs.py)
+- backtest_trades : 백테스트 거래     (store/backtest_trades.py)
 """
 
 from __future__ import annotations
@@ -22,12 +24,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from mps.common.config import load_paths
+from mps.store.backtest_trades import BacktestTradeRepository
 from mps.store.collect_log import CollectLogRepository
 from mps.store.daily_bars import DailyBarRepository
 from mps.store.db import MEMORY, Database, StoreError
 from mps.store.instruments import InstrumentRepository
 from mps.store.minute_bars import MinuteBarRepository
 from mps.store.targets import TargetRepository
+from mps.store.train_runs import TrainRunRepository
 from mps.store.universe import UniverseRepository
 
 
@@ -42,6 +46,8 @@ class Store:
         self.daily_bars = DailyBarRepository(db)
         self.minute_bars = MinuteBarRepository(db)
         self.collect_log = CollectLogRepository(db)
+        self.train_runs = TrainRunRepository(db)
+        self.backtest_trades = BacktestTradeRepository(db)
 
     def close(self) -> None:
         self.db.close()

@@ -119,7 +119,49 @@ CREATE TABLE collect_log (
 CREATE INDEX collect_log_date ON collect_log (dataset, date);
 """
 
+# ----- 2: 학습 모듈 테이블 -----
+
+_TRAIN_V2 = """
+-- 학습 실행 기록. 방식 비교(kind=compare)와 최종 시험(kind=holdout)을 한 행씩 남긴다
+-- n_configs_tested: 이 실행까지 시험한 (설정, 방식) 조합 수. 많이 시험할수록 결과를 보수적으로 본다
+CREATE TABLE train_runs (
+    run_id            TEXT PRIMARY KEY,
+    created_at        INTEGER NOT NULL,
+    kind              TEXT NOT NULL CHECK (kind IN ('compare', 'holdout')),
+    mode              TEXT NOT NULL CHECK (mode IN ('A', 'B', 'C')),
+    dataset_hash      TEXT NOT NULL,   -- 피처·라벨 설정 해시 (train/dataset.py settings_hash)
+    config_json       TEXT NOT NULL,   -- 전략·학습 설정 전체 (JSON)
+    data_start        TEXT NOT NULL,   -- 시험 구간 첫날
+    data_end          TEXT NOT NULL,   -- 시험 구간 끝날
+    n_folds           INTEGER NOT NULL,
+    n_configs_tested  INTEGER NOT NULL,
+    metrics_json      TEXT NOT NULL,   -- 성과 지표 (train/metrics.py performance + AUC 등)
+    model_path        TEXT NOT NULL DEFAULT '',   -- 마지막 분할(또는 최종) 모델 파일, 학습 폴더 기준 상대 경로
+    note              TEXT NOT NULL DEFAULT ''
+);
+
+-- 백테스트 거래 (통계 모듈이 읽는다). 시각은 진입·청산 분봉 시작 시각
+CREATE TABLE backtest_trades (
+    run_id       TEXT NOT NULL REFERENCES train_runs (run_id),
+    fold         INTEGER NOT NULL,
+    symbol       TEXT NOT NULL,
+    date         TEXT NOT NULL,
+    entry_ts     INTEGER NOT NULL,
+    exit_ts      INTEGER NOT NULL,
+    entry_price  INTEGER NOT NULL,   -- 체결가 (원, 슬리피지 반영)
+    exit_price   INTEGER NOT NULL,
+    qty          INTEGER NOT NULL,
+    net_pnl      INTEGER NOT NULL,   -- 수수료·거래세 차감 (원)
+    net_ret      REAL NOT NULL,
+    exit_reason  TEXT NOT NULL,
+    exp_ret      REAL NOT NULL,      -- 진입 때 모델 기대 순수익률
+    PRIMARY KEY (run_id, symbol, entry_ts)
+);
+CREATE INDEX backtest_trades_date ON backtest_trades (run_id, date);
+"""
+
 # 버전 순서대로. 학습·거래·통계 모듈을 만들 때 여기에 단계를 덧붙인다
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "collect", "종목 마스터, 수집 대상, 월별 종목군, 일봉, 분봉, 수집 기록", _COLLECT_V1),
+    Migration(2, "train", "학습 실행 기록, 백테스트 거래", _TRAIN_V2),
 )
