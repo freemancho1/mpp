@@ -32,10 +32,14 @@
   - `catalog` 명령으로 마스터의 종목 종류(주권·ETF·ETN·리츠 등)를 살펴보고, `probe` 로 KIS 데이터가 나오는지 확인한 뒤 대상에 넣는다
 - KIS 분봉 조회는 약 1년 전까지만 된다 (2026-10-21 실측). 매일 가장 오래된 날이 사라지므로 오래된 날부터 받는다
 
-##### 2.2 학습 (`src/mps/train/`) — 예정
+##### 2.2 학습 (`src/mps/train/`) — 진행 중
 
-- 수집한 분봉으로 피처·라벨을 만들고 진입·청산 모델을 학습한다
+- 수집한 분봉으로 피처·라벨을 만들고 진입 모델을 학습한다
 - 원칙: 미래 정보 차단, 시간 순서 분할(purge/embargo), 비용 차감 후 승패 라벨, 단순한 모델(HGB)부터
+- 매수: 후보 칸 → 모델 판단(기대 순수익률). 후보 방식 A(규칙 신호)·B(5분 간격)·C(B + 신호 피처)를 같은 틀에서 비교해 고른다
+- 매도: 청산 규칙 ①초기 손절 ②추적 손절 ③본전 ④조임 ⑤15:15 강제 청산 (`config/strategy.yaml`, `common/exits.py`)
+- 흐름: `scripts/train.py dataset` → `run --mode A|B|C` → `compare` → `holdout --run <id>` (한 번만)
+- 결정 기록: `docs/decisions/2026-12-09-train-candidates.md`
 
 ##### 2.3 거래 (`src/mps/trade/`) — 예정
 
@@ -77,11 +81,11 @@
 
 - `config/`: 경로, KIS 접속·수집 설정, 학습 종목군 규칙, 시장 운영 정보, 매매 종목 (실전/모의 전환은 `.env` 의 `TRADING_MODE`, 시세 수집 서버는 `.env` 의 `QUOTE_SERVER`)
 - `src/mps/`
-  - `common/`: 4개 모듈 공통 (설정, KST 시간, 거래 캘린더, 로깅)
+  - `common/`: 4개 모듈 공통 (설정, KST 시간, 거래 캘린더, 로깅, 거래비용·호가단위, 청산 규칙)
   - `store/`: CRUD 저장소 계층
   - `kis/`: KIS API 접근 (REST 클라이언트, 종목 마스터). 수집과 거래가 함께 쓴다
   - `collect/`, `train/`, `trade/`, `stats/`: 4개 모듈
-- `scripts/`: 실행 진입점 (`collect.py`)
+- `scripts/`: 실행 진입점 (`collect.py`, `train.py`)
 - `notebooks/`: mppx 실습용 단계별 노트북 (모듈별 폴더, 예: `notebooks/collect/`). 운영 코드와 분리한다
 - `tests/`: 모듈별 테스트, `fixtures/kis/` 저장된 KIS 응답
 - `docs/decisions/`: 결정 기록
@@ -122,3 +126,4 @@
 - 2026-10-14 ~ 10-23: 첫 설계와 구현 (합성 데이터 파이프라인, KIS 수집, 엔진·브로커). 태그 `archive/before-reset-2026-11-25` 에 보관
 - 2026-11-25: 저장소 리셋. 4개 모듈(수집·학습·거래·통계)과 SQLite CRUD 저장소 구조로 재시작. 결정 기록: `docs/decisions/2026-11-25-reset.md`
 - 2026-12-08: 시세 수집 서버를 `QUOTE_SERVER` 로 따로 정하고, 실서버는 조회 전용으로만 연다. 결정 기록: `docs/decisions/2026-12-08-live-quotes.md`
+- 2026-12-09: 매일 이어 받기(`collect.py routine`, cron), 학습 모듈(후보 방식 A·B·C 비교). 결정 기록: `docs/decisions/2026-12-09-daily-routine.md`, `docs/decisions/2026-12-09-train-candidates.md`
