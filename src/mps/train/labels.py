@@ -76,6 +76,8 @@ def label_decisions(bars: pd.DataFrame, daily: pd.DataFrame, decisions: pd.DataF
         result = label_day(open_[day_index], high[day_index], low[day_index], close[day_index],
                            volume[day_index], group["slot"].to_numpy(np.int64), float(atr),
                            int(prev_close[day_index]), final, strategy.exits, costs, strategy.entry.min_win_return)
+        if result.empty:
+            continue
         result.insert(0, "symbol", group["symbol"].iloc[0])
         result.insert(1, "date", group["date"].iloc[0])
         outputs.append(result)
