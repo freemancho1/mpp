@@ -78,12 +78,13 @@ def parse_hhmm(value: str, name: str = "time") -> dt.time:
 class Paths:
     """데이터 루트 아래 경로 (모두 절대 경로). 폴더를 만들지는 않는다.
 
-    data_root: 데이터 루트, db_file: 저장소 SQLite 파일, logs_dir: 실행 로그 폴더
+    data_root: 데이터 루트, db_file: 저장소 SQLite 파일, logs_dir: 실행 로그 폴더, train_dir: 학습 작업 폴더
     """
 
     data_root: Path
     db_file: Path
     logs_dir: Path
+    train_dir: Path
 
 
 def _relative_under_root(value: str, name: str) -> Path:
@@ -108,7 +109,8 @@ def load_paths(config_dir: Path | None = None) -> Paths:
     data_root = Path(str(root_value)).expanduser().resolve()
     db_file = data_root / _relative_under_root(str(data.get("db_file", "")), "db_file")
     logs_dir = data_root / _relative_under_root(str(data.get("logs_dir", "")), "logs_dir")
-    return Paths(data_root=data_root, db_file=db_file, logs_dir=logs_dir)
+    train_dir = data_root / _relative_under_root(str(data.get("train_dir", "")), "train_dir")
+    return Paths(data_root=data_root, db_file=db_file, logs_dir=logs_dir, train_dir=train_dir)
 
 
 # ----- 실전/모의 -----
