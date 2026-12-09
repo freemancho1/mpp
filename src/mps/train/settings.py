@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from mps.common.config import ConfigError, parse_hhmm, read_config
+from mps.common.exits import ExitParams  # 거래 모듈도 쓰는 청산 규칙이라 common 에 있다
 
 
 @dataclass(frozen=True)
@@ -38,20 +39,6 @@ class EntryParams:
     end: dt.time
     min_win_return: float
     min_expected_return: float
-
-
-@dataclass(frozen=True)
-class ExitParams:
-    """청산 규칙 ①~⑤. *_atr 은 일 ATR 배수, *_pct 는 고점 대비 비율."""
-
-    hard_stop_atr: float
-    trail_atr: float
-    trail_min_pct: float
-    trail_max_pct: float
-    breakeven_trigger_atr: float
-    tighten_trigger_atr: float
-    tighten_trail_atr: float
-    force_close: dt.time
 
 
 @dataclass(frozen=True)
