@@ -6,12 +6,15 @@
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import importlib.util
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
+from mps.common.config import load_paths
+from mps.common.timeutil import kst
 from mps.kis import master as kis_master
 from mps.store import open_store
 from tests.kis_fake import FakeKis, daily_row, fixture_minute_rows, make_client
@@ -47,6 +50,7 @@ def cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     def run(*argv: str) -> int:
         return script.main(list(argv), make_client=lambda: make_client(tmp_path, fake))
     run.fake = fake  # type: ignore[attr-defined]
+    run.script = script  # type: ignore[attr-defined]
     return run
 
 
@@ -96,3 +100,53 @@ def test_targets_and_catalog(cli, capsys: pytest.CaptureFixture[str]) -> None:
     assert "분봉 2026-10-20: 381개" in capsys.readouterr().out
     with open_store() as store:
         assert store.minute_bars.count() == 0    # probe 는 저장하지 않는다
+
+
+def test_routine_runs_all_steps_and_resumes(cli, monkeypatch: pytest.MonkeyPatch,
+                                            capsys: pytest.CaptureFixture[str]) -> None:
+    # 장 마감 뒤 시각으로 고정 (blackout 밖이라 분봉까지 받는다)
+    monkeypatch.setattr(cli.script, "now_kst", lambda: kst(dt.date(2026, 10, 30), dt.time(16, 0)))
+    assert cli("routine") == 0
+    assert "routine 끝: 실패 없음" in capsys.readouterr().out
+    with open_store() as store:
+        assert store.instruments.count() == 7
+        assert "005930" in store.targets.active_symbols()
+        assert store.minute_bars.saved_symbols(DAY) == {"005930", "000660", "069500"}
+    # 다음 날 다시 돌려도 이미 받은 종목·날짜의 분봉은 다시 묻지 않는다
+    minute_calls = cli.fake.count("minute")
+    monkeypatch.setattr(cli.script, "now_kst", lambda: kst(dt.date(2026, 10, 31), dt.time(16, 0)))
+    assert cli("routine") == 0
+    with open_store() as store:
+        assert store.minute_bars.saved_symbols(DAY) == {"005930", "000660", "069500"}
+    new_days_only = cli.fake.count("minute") - minute_calls
+    assert new_days_only < minute_calls
+
+
+def test_routine_skips_universe_when_daily_fails(cli, monkeypatch: pytest.MonkeyPatch,
+                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(cli.script, "now_kst", lambda: kst(dt.date(2026, 10, 30), dt.time(16, 0)))
+    monkeypatch.setattr(cli.script, "cmd_daily", lambda args, store, make_client: 1)
+    called: list[str] = []
+    monkeypatch.setattr(cli.script, "cmd_universe", lambda args, store, make_client: called.append("u") or 0)
+    assert cli("routine") == 1
+    assert called == []                     # 반쪽 일봉으로 종목군을 고르지 않는다
+    assert "실패 daily" in capsys.readouterr().out
+
+
+def test_kis_lock_blocks_second_collector(cli, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli("master") == 0
+    logs_dir = load_paths().logs_dir
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    with open(logs_dir / cli.script.LOCK_FILE_NAME, "w") as other:
+        # 다른 프로세스(예: 띄워 둔 minute --keep-going)가 잠금을 쥐고 있는 상황
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        capsys.readouterr()
+        assert cli("daily", "--start", "2026-07-01", "--end", "2026-10-30") == 1
+        assert cli.fake.count("daily") == 0
+        assert cli("routine") == 0           # cron 이 겹친 것은 정상 종료
+        assert "건너뜀" in capsys.readouterr().out
+        # KIS 를 부르지 않는 명령은 잠금과 관계없이 돈다
+        assert cli("status") == 0
+        assert cli("minute", "--dry-run", "--start", "2026-10-20", "--end", "2026-10-20") == 0
+    assert cli("daily", "--start", "2026-07-01", "--end", "2026-10-30") == 0
+    assert cli.fake.count("daily") > 0

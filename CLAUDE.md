@@ -35,16 +35,18 @@
 - 테스트: 저장소 루트에서 `conda run -n ai_dev pytest` (`pytest.ini` 가 `src/` 를 import 경로에 넣는다)
 - 수집 (`scripts/collect.py`, 모든 하위 명령은 `--help` 참조)
   - 순서: `master` → `daily` → `universe` → `minute`
+  - 매일 이어 받기: `routine` (위 4단계 + 분봉 `--keep-going`). cron 이 평일 15:45 와 재부팅 뒤에 부른다 (2026-12-09 결정)
+    - 로그: `<데이터 루트>/logs/collect_routine.out`. KIS 를 부르는 명령은 `logs/collect.lock` 을 잡아 겹치면 건너뛴다
   - 상태: `status` (DB 만 읽는다, KIS 호출 없음)
   - 대상 관리: `targets list|add|disable|enable|remove`
   - 탐색: `catalog groups|search` (DB 만 읽음), `catalog probe <코드> --day YYYY-MM-DD` (KIS 조회, 저장 안 함)
   - 분봉은 거래일 08:30~15:40 에 스스로 멈춘다. 끊기면 같은 명령을 다시 실행하면 빠진 것부터 이어 받는다
   - `minute --keep-going`: blackout·네트워크 끊김 뒤 스스로 다시 시작한다. 세션과 분리해 띄운다
     - `setsid nohup conda run --no-capture-output -n ai_dev python scripts/collect.py minute --keep-going > <데이터 루트>/logs/collect_minute.out 2>&1 < /dev/null &`
-- 같은 APP KEY 로 KIS 를 부르는 다른 프로세스와 동시에 돌리지 않는다 (호출 한도 초당 약 1회). mpp 와 mppx 도 동시에 부르지 않는다
-- 2026-11-25 결정: mppx 시험이 끝날 때까지 **APP KEY 는 mppx 가 쓴다**. mpp 의 `config/kis.yaml` 은 `calls_enabled: false` 라 KIS 클라이언트와 수집 명령이 멈춘다
-  - 이 값을 Claude 가 true 로 바꾸지 않는다. mpp 수집을 다시 시작할 때 사용자가 mppx 쪽을 false 로 바꾼 뒤 직접 바꾼다
-  - mpp 에서는 KIS 를 부르지 않는 명령(`status`, `targets`, `catalog groups|search`, `--dry-run`)과 테스트만 돌린다
+- 같은 APP KEY 로 KIS 를 부르는 다른 프로세스와 동시에 돌리지 않는다. mpp 와 mppx 도 동시에 부르지 않는다
+- 2026-12-08 결정: mppx 작업을 그만두고 **APP KEY 는 mpp 가 쓴다** (`config/kis.yaml calls_enabled: true`, 사용자가 바꿈)
+  - `calls_enabled` 는 사용자가 정한다. Claude 가 바꾸지 않는다
+- 2026-12-09 결정: 분봉은 KIS 조회 범위(약 1년)만큼 백필하고, 그 뒤로는 매일 이어 받아 1년 넘게 누적한다. 오래된 데이터를 지우지 않는다
 - 2026-10-22 결정: 학습 데이터 수집과 모델 학습이 끝날 때까지 모의투자 주문은 하지 않는다
 - 2026-12-08 결정: 시세 수집 서버는 `.env` 의 `QUOTE_SERVER`(PAPER|LIVE, 없으면 PAPER)로 주문 서버와 따로 정한다
   - LIVE 면 실전 키(`KIS_QUOTE_APP_KEY`/`SECRET`)로 실서버의 시세 TR 만 조회 전용 클라이언트로 부른다 (`collect/quotes.py quote_client`)

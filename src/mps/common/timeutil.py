@@ -16,6 +16,7 @@ KST: ZoneInfo = ZoneInfo("Asia/Seoul")
 _NS_PER_SECOND: int = 1_000_000_000
 _NS_PER_MICROSECOND: int = 1_000
 _UNIX_EPOCH: dt.datetime = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+_SECOND_PER_DAY: int = 60 * 60 * 24
 
 
 class NaiveDatetimeError(ValueError):
@@ -62,6 +63,7 @@ def to_epoch_ns(value: dt.datetime) -> int:
     aware = ensure_aware(value)
     delta = aware - _UNIX_EPOCH
     # float 를 거치지 않고 정수로만 계산해 반올림 오차가 생기지 않게 한다
+    
     whole_seconds = delta.days * 86_400 + delta.seconds
     return whole_seconds * _NS_PER_SECOND + delta.microseconds * _NS_PER_MICROSECOND
 

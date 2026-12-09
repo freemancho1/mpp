@@ -6,6 +6,9 @@
   conda run -n ai_dev python scripts/collect.py universe    # 월별 거래대금 상위 → 수집 대상(universe, context)
   conda run -n ai_dev python scripts/collect.py minute      # 수집 대상 분봉 백필 (종목·날짜당 4호출)
 
+매일 이어 받기 (cron 이 거래일 장 마감 뒤 부른다. 위 4단계를 차례로 + 분봉은 --keep-going)
+  conda run -n ai_dev python scripts/collect.py routine
+
 확인·관리 (DB 만 읽고 쓴다. KIS 를 부르지 않는다)
   collect.py status
   collect.py targets list [--all]
@@ -19,6 +22,7 @@ KIS 로 확인만 (저장하지 않는다)
 
 공통 규칙
 - 같은 APP KEY 로 KIS 를 부르는 다른 프로세스(mppx 포함)와 동시에 돌리지 않는다
+  KIS 를 부르는 명령은 <로그 폴더>/collect.lock 을 잡는다. 이미 잡혀 있으면 아무것도 하지 않고 끝난다
 - minute 은 거래일 08:30~15:40 에 멈춘다. --keep-going 이면 스스로 다시 시작한다 (setsid nohup 으로 띄운다)
 - 로그: <데이터 루트>/logs/collect.log
 """
@@ -26,12 +30,14 @@ KIS 로 확인만 (저장하지 않는다)
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import logging
 import re
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -74,6 +80,40 @@ log = logging.getLogger("collect")
 _SYMBOL_RE = re.compile(r"^[0-9A-Z]{6,9}$")
 
 ClientFactory = Callable[[], KisRestClient]
+
+# KIS 를 부르는 명령끼리 동시에 돌지 않게 잡는 잠금 파일 (로그 폴더 안)
+LOCK_FILE_NAME = "collect.lock"
+# 잠금을 잡는 명령 (--dry-run 은 KIS 를 부르지 않아 빼고, catalog 는 probe 만)
+KIS_COMMANDS: frozenset[str] = frozenset({"master", "daily", "minute", "routine"})
+
+
+@contextlib.contextmanager
+def kis_lock(logs_dir: Path) -> Iterator[bool]:
+    """KIS 호출 잠금을 잡아 본다. 출력: 잡았으면 True, 다른 프로세스가 쥐고 있으면 False.
+
+    cron 의 routine 과 사람이 띄운 minute --keep-going 이 같은 키로 겹쳐 부르면 호출 한도를 넘기므로 막는다.
+    flock 은 프로세스가 죽으면 OS 가 풀어 주므로 남은 잠금 파일을 지울 필요가 없다.
+    """
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    with open(logs_dir / LOCK_FILE_NAME, "w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def needs_kis_lock(args: argparse.Namespace) -> bool:
+    """이 명령이 KIS 를 부르는지 (잠금이 필요한지)."""
+    if getattr(args, "dry_run", False):
+        return False
+    if args.command == "catalog":
+        return args.action == "probe"
+    return args.command in KIS_COMMANDS
 
 
 def require_calls_enabled() -> None:
@@ -206,7 +246,8 @@ def _minute_plan(args: argparse.Namespace, store: Store, client: KisRestClient |
     log.info(message)
     if client is None or not tasks:
         return STOP_DONE
-    result = run_minute(client, store, tasks, settings, ignore_blackout=args.ignore_blackout)
+    # now 를 넘기는 이유: 이 파일의 now_kst 하나로 시각을 정해 테스트에서 바꿔 끼울 수 있게 한다
+    result = run_minute(client, store, tasks, settings, now=now_kst, ignore_blackout=args.ignore_blackout)
     _report(result)
     return result.stopped
 
@@ -223,6 +264,42 @@ def cmd_universe(args: argparse.Namespace, store: Store, make_client: ClientFact
           f"대상에서 꺼진 종목 {result['disabled']}")
     print(f"활성 수집 대상: {len(store.targets.active_symbols())}종목 (다음: collect.py minute)")
     return 0
+
+
+def cmd_routine(args: argparse.Namespace, store: Store, make_client: ClientFactory) -> int:
+    """매일 장 마감 뒤 이어 받기: master → daily → universe → minute --keep-going. 출력: 종료 코드.
+
+    기간은 각 단계 기본값(오늘 기준 lookback)이다. 이미 받은 것은 건너뛰므로 며칠 빠져도 다음 실행이 메운다.
+    앞의 기간보다 오래된 데이터는 지우지 않는다 (1년 넘게 누적한다, 2026-12-09 결정).
+    - master 실패: 이전 마스터로 계속한다 (신규 상장만 늦게 들어온다)
+    - daily 실패: universe 를 건너뛴다 (반쪽 일봉으로 달 종목군을 고르면 안 된다). minute 은 기존 대상으로 돈다
+    """
+    failed: list[str] = []
+
+    def step(name: str, run: Callable[[], int]) -> bool:
+        log.info("routine: %s 시작", name)
+        try:
+            ok = run() == 0
+        except Exception:  # noqa: BLE001 - 한 단계가 터져도 다음 단계는 돌린다
+            log.exception("routine: %s 실패", name)
+            ok = False
+        if not ok:
+            failed.append(name)
+        return ok
+
+    step("master", lambda: cmd_master(args, store, make_client))
+    daily_args = argparse.Namespace(start=None, end=None, max_symbols=None, dry_run=False)
+    if step("daily", lambda: cmd_daily(daily_args, store, make_client)):
+        step("universe", lambda: cmd_universe(argparse.Namespace(start=None, end=None), store, make_client))
+    else:
+        log.warning("routine: daily 가 끝나지 않아 universe 를 건너뜀")
+    minute_args = argparse.Namespace(start=None, end=None, max_tasks=None, dry_run=False, keep_going=True,
+                                     ignore_blackout=False)
+    step("minute", lambda: cmd_minute(minute_args, store, make_client))
+    message = f"routine 끝: 실패 {', '.join(failed) if failed else '없음'}"
+    print(message)
+    log.info(message)
+    return 1 if failed else 0
 
 
 # ----- DB 만 쓰는 명령 -----
@@ -355,6 +432,8 @@ def build_parser() -> argparse.ArgumentParser:
     minute.add_argument("--ignore-blackout", action="store_true",
                         help="장중에도 돌린다 (같은 키를 쓰는 매매 엔진이 없을 때만)")
 
+    commands.add_parser("routine", help="매일 이어 받기: master → daily → universe → minute --keep-going")
+
     commands.add_parser("status", help="수집 현황 (DB 만 읽음)")
 
     targets = commands.add_parser("targets", help="수집 대상 관리 (DB 만 씀)")
@@ -382,7 +461,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"master": cmd_master, "daily": cmd_daily, "universe": cmd_universe, "minute": cmd_minute,
-            "status": cmd_status, "targets": cmd_targets, "catalog": cmd_catalog}
+            "routine": cmd_routine, "status": cmd_status, "targets": cmd_targets, "catalog": cmd_catalog}
 
 
 def main(argv: Sequence[str] | None = None, make_client: ClientFactory = default_client) -> int:
@@ -392,8 +471,18 @@ def main(argv: Sequence[str] | None = None, make_client: ClientFactory = default
     setup_logging("collect", paths.logs_dir)
     # httpx 는 요청마다 INFO 로그를 남겨 너무 길어진다
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    with open_store() as store:
-        return COMMANDS[args.command](args, store, make_client)
+    if not needs_kis_lock(args):
+        with open_store() as store:
+            return COMMANDS[args.command](args, store, make_client)
+    with kis_lock(paths.logs_dir) as locked:
+        if not locked:
+            message = f"다른 수집이 KIS 를 쓰고 있어 {args.command} 를 건너뜀 ({paths.logs_dir / LOCK_FILE_NAME})"
+            print(message)
+            log.info(message)
+            # cron 의 routine 이 겹친 것은 정상이라 0, 사람이 부른 명령은 못 돌았으니 1
+            return 0 if args.command == "routine" else 1
+        with open_store() as store:
+            return COMMANDS[args.command](args, store, make_client)
 
 
 if __name__ == "__main__":
