@@ -170,7 +170,7 @@ def cmd_daily(args: argparse.Namespace, store: Store, make_client: ClientFactory
     if not symbols:
         print("일봉 받을 종목이 없습니다. collect.py master 를 먼저 실행하세요")
         return 1
-    pending = plan_daily(store, symbols, end)
+    pending = plan_daily(store, symbols, end, start)
     if args.max_symbols is not None:
         pending = pending[:args.max_symbols]
     # 1년치 ≈ 종목당 3호출 (100일씩)

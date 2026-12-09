@@ -5,6 +5,8 @@
 - 기간: 오늘 - lookback_days ~ 데이터가 다 나온 마지막 날
 - 이어 받기: collect_log(daily) 에 그 끝 날짜 이후까지 ok/empty 로 남은 종목은 건너뛴다
   날이 바뀌면 끝 날짜가 늘어나므로 모든 종목을 다시 받는다 (수정주가가 바뀌었을 수 있어 기간 전체를 받는다)
+  - 저장된 일봉이 요청 시작일보다 늦게 시작하면 같은 날이라도 다시 받는다 (lookback_days 를 늘린 경우.
+    2026-12-09: 430 → 520 일로 늘렸는데 끝 날짜 기준만 보고 건너뛰었다). 신규 상장 종목도 다시 받지만 몇 종목이다
 - 종목마다 받은 즉시 upsert + 기록을 한 트랜잭션으로 저장한다 (끊겨도 받은 종목은 완료 상태)
 """
 
@@ -25,6 +27,8 @@ from mps.store import Store
 log = logging.getLogger(__name__)
 
 DATASET: str = "daily"
+# 요청 시작일이 주말·연휴면 첫 일봉은 며칠 뒤다. 이만큼(달력 일) 늦게 시작하는 것까지는 기간을 다 받은 것으로 본다
+START_SLACK_DAYS: int = 14
 
 
 @dataclass(frozen=True)
@@ -59,12 +63,15 @@ def daily_symbols(store: Store, groups: Sequence[str]) -> list[str]:
     return list(dict.fromkeys([*store.targets.active_symbols(), *(row["symbol"] for row in by_cap)]))
 
 
-def plan_daily(store: Store, symbols: Sequence[str], end: dt.date) -> list[str]:
-    """아직 end 까지 받지 않은 종목 (순서 유지)."""
+def plan_daily(store: Store, symbols: Sequence[str], end: dt.date, start: dt.date | None = None) -> list[str]:
+    """아직 end 까지 받지 않았거나, start 가 주어졌을 때 저장된 일봉이 start 보다 늦게 시작하는 종목 (순서 유지)."""
+    first = store.daily_bars.first_dates(symbols) if start is not None else {}
     pending: list[str] = []
     for symbol in symbols:
         latest = store.collect_log.latest_ok_date(DATASET, symbol)
         if latest is None or latest < end:
+            pending.append(symbol)
+        elif start is not None and symbol in first and first[symbol] > start + dt.timedelta(days=START_SLACK_DAYS):
             pending.append(symbol)
     return pending
 

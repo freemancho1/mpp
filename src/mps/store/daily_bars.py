@@ -68,6 +68,15 @@ class DailyBarRepository(Repository):
         frame["date"] = frame["date"].map(date_from_db)
         return frame
 
+    def first_dates(self, symbols: Sequence[str]) -> dict[str, dt.date]:
+        """종목별 저장된 가장 이른 일봉 날짜. 일봉이 없는 종목은 결과에 없다."""
+        symbols = list(symbols)
+        if not symbols:
+            return {}
+        rows = self.db.query(f"SELECT symbol, MIN(date) AS first FROM daily_bars "
+                             f"WHERE symbol IN ({', '.join('?' for _ in symbols)}) GROUP BY symbol", symbols)
+        return {row["symbol"]: date_from_db(row["first"]) for row in rows}
+
     def trading_days(self, symbol: str, start: dt.date | None = None, end: dt.date | None = None) -> list[dt.date]:
         """그 종목 일봉이 있는 날 (오름차순). 기준 종목(005930)으로 거래일을 정할 때 쓴다."""
         return list(self.read_frame([symbol], start, end)["date"])

@@ -93,6 +93,10 @@ def test_daily_run_saves_and_resumes(tmp_path: Path, store: Store) -> None:
     # 같은 끝 날짜로 다시 계획하면 할 일이 없다. 끝 날짜가 늘면 다시 받는다
     assert plan_daily(store, ["005930", "000660"], D2) == []
     assert plan_daily(store, ["005930", "000660"], D3) == ["005930", "000660"]
+    # 기간을 앞으로 늘리면(lookback_days 증가) 같은 끝 날짜라도 일봉이 있는 종목은 다시 받는다
+    assert plan_daily(store, ["005930", "000660"], D2, start=D1) == []
+    assert plan_daily(store, ["005930", "000660"], D2, start=D1 - dt.timedelta(days=60)) == ["005930"]
+    assert store.daily_bars.first_dates(["005930", "000660"]) == {"005930": D1}
 
 
 def test_daily_error_is_recorded_and_network_stops(tmp_path: Path, store: Store) -> None:
