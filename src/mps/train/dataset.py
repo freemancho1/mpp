@@ -7,7 +7,7 @@
   - 어느 방식이 어느 행을 쓰는지는 candidates.py 가 정한다
 - 표본 종목: 그 달 학습 종목군(전월까지 정보로 고름). 맥락 종목은 피처 계산에만 쓰고 행으로 두지 않는다
 - 다시 만들기: 설정(strategy·costs·train 의 data/candidates)이나 DATASET_VERSION 이 바뀌었거나,
-  그 달 거래일이 늘었으면(진행 중인 달) 다시 만든다. 그대로면 건너뛴다
+  그 달 거래일이 늘었거나(진행 중인 달), 그 달 분봉 (종목, 날) 수가 달라졌으면(백필로 늘어남) 다시 만든다
 """
 
 from __future__ import annotations
@@ -87,14 +87,18 @@ def build_dataset(store: Store, train_dir: Path, market: Market, strategy: Strat
     digest = settings_hash(strategy, costs, settings)
     manifest = read_manifest(train_dir)
     universe = universe_pairs(store, settings.data.include_preferred)
+    # 날짜별 분봉 종목 수: 백필로 분봉이 늘어난 달을 알아채려고 쓴다
+    minute_pairs = dict(store.minute_bars.day_counts())
     all_days = trading_days(store, settings.data.calendar_symbol, start - dt.timedelta(days=10), end)
     results: list[MonthResult] = []
     for year, month in sorted({(day.year, day.month) for day in all_days if start <= day <= end}):
         key = f"{year:04d}-{month:02d}"
         month_days = [day for day in all_days if (day.year, day.month) == (year, month) and start <= day <= end]
         entry = manifest.get(key)
+        pairs = sum(minute_pairs.get(day, 0) for day in month_days)
         if (not force and entry and entry["hash"] == digest and entry["last_day"] == month_days[-1].isoformat()
-                and entry["first_day"] == month_days[0].isoformat() and (out_dir / f"{key}.parquet").is_file()):
+                and entry["first_day"] == month_days[0].isoformat() and entry.get("minute_pairs") == pairs
+                and (out_dir / f"{key}.parquet").is_file()):
             results.append(MonthResult(key, "skipped", entry["rows"], len(month_days)))
             continue
         members = universe[(universe["year"] == year) & (universe["month"] == month)]["symbol"].tolist()
@@ -112,7 +116,7 @@ def build_dataset(store: Store, train_dir: Path, market: Market, strategy: Strat
         else:
             frame.to_parquet(out_dir / f"{key}.parquet", index=False)
             manifest[key] = {"hash": digest, "first_day": month_days[0].isoformat(),
-                             "last_day": month_days[-1].isoformat(), "rows": len(frame),
+                             "last_day": month_days[-1].isoformat(), "rows": len(frame), "minute_pairs": pairs,
                              "built_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
             _write_manifest(train_dir, manifest)
         results.append(result)

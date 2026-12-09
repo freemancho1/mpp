@@ -74,6 +74,11 @@ def test_build_skip_and_rebuild(store, tmp_path: Path, parts) -> None:
     # 같은 설정·같은 거래일이면 건너뛴다
     again = build_dataset(store, tmp_path, market, strategy, costs, settings, MONTH_DAYS[0], MONTH_DAYS[-1])
     assert again[0].status == "skipped"
+    # 백필로 그 달 분봉이 늘면 다시 만든다
+    store.minute_bars.upsert_frame(store.minute_bars.read_frame(["AAA"], MONTH_DAYS[0], MONTH_DAYS[0])
+                                   .assign(symbol="EEE"))
+    assert build_dataset(store, tmp_path, market, strategy, costs, settings, MONTH_DAYS[0],
+                         MONTH_DAYS[-1])[0].status == "built"
     # 전략 설정이 바뀌면 다시 만든다
     changed = dataclasses.replace(strategy, entry=dataclasses.replace(strategy.entry, min_win_return=0.002))
     rebuilt = build_dataset(store, tmp_path, market, changed, costs, settings, MONTH_DAYS[0], MONTH_DAYS[-1])
