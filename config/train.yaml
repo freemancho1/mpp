@@ -1,0 +1,38 @@
+# 학습 모듈 설정 (데이터 점검, 후보 방식, 검증 분할, 모델, 백테스트 계좌 가정)
+
+data:
+  # 거래일 기준 종목: 이 종목 일봉이 있는 날 = 거래일 (market.yaml 휴장일 목록은 2026년만 있다)
+  calendar_symbol: "005930"
+  # 우선주를 학습에 넣을지 (2026-10-21 결정: 데이터를 본 뒤 정한다)
+  include_preferred: true
+
+candidates:
+  # 후보 방식: A 규칙 신호 시점, B 모든 시점(간격 솎음), C B + 규칙 신호 피처
+  stride_minutes: 5                # B·C: 이 간격의 분봉만 후보로 (이웃 분봉은 거의 같은 정보)
+  signal_cooldown_minutes: 10      # A: 같은 규칙 신호가 다시 후보가 되기까지 최소 간격
+
+walk_forward:
+  min_train_days: 60               # 첫 학습 구간 최소 거래일 수 (확장형: 이후 처음부터 누적)
+  test_days: 20                    # 시험 구간 거래일 수 (다음 분할로도 이만큼 넘어간다)
+  embargo_days: 1                  # 학습 끝과 시험 시작 사이에 비우는 거래일 수 (당일 청산이라 1일이면 라벨이 겹치지 않는다)
+  holdout_days: 40                 # 마지막 이만큼은 최종 시험 구간. 방식 비교(run)에서는 쓰지 않는다
+
+model:
+  # sklearn HistGradientBoosting (분류: 승 확률, 회귀: 순수익률 기대값)
+  params:
+    max_iter: 300
+    learning_rate: 0.05
+    max_leaf_nodes: 31
+    min_samples_leaf: 200
+    l2_regularization: 1.0
+  random_state: 0
+  clip_quantiles: [0.01, 0.99]     # 피처를 학습 구간 분위수로 자른다 (학습 구간에서만 구함)
+
+backtest:
+  # 백테스트 계좌 가정 (리셋 전 risk_limits.yaml 기본값). 거래 모듈의 실제 리스크 한도는 그 모듈을 만들 때 사람이 확정한다
+  trading_capital: 10000000        # 운용자금 (원)
+  risk_per_trade_rate: 0.002       # 한 거래 초기 손절 시 손실 상한 (운용자금 대비)
+  max_trades_per_day: 3
+  max_concurrent_positions: 1
+  daily_loss_limit_rate: 0.01      # 당일 실현손실이 운용자금 대비 이 비율에 닿으면 그날 중단
+  max_consecutive_losses: 2        # 연속 손실이 이만큼이면 그날 중단 (+min_win_return 이하 이익은 중립)

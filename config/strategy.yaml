@@ -1,0 +1,38 @@
+# 전략 파라미터: 피처·규칙 신호·진입 시간·청산 규칙·승패 기준 (학습 라벨, 백테스트, 나중의 거래 모듈 공용)
+# - 롱 전용, 당일 청산 (exits.force_close)
+# - 시각은 KST "HH:MM", 분봉 시각은 봉 시작 기준 (09:00 봉 = 09:00~09:01)
+# - *_atr 은 일 ATR 배수. 일 ATR 은 전일까지 일봉으로 구한 "전일 종가 대비 비율"이라 수정주가 규모와 관계없다
+
+features:
+  return_windows: [1, 5, 15, 30]   # 수익률 창 (분)
+  vol_window: 15                   # 실현 변동성 창 (분)
+  rel_volume_window: 5             # 상대 거래량: 최근 이만큼 평균 / 당일 그때까지 평균
+  opening_range_minutes: 15        # 시가 범위 기간 (09:00~09:14)
+  daily_atr_window: 14             # 일 ATR 거래일 수 (창이 다 차기 전에는 값 없음 → 그 종목·날은 쓰지 않는다)
+  daily_ma_window: 20              # 일봉 종가 이동평균 거래일 수 (전일 종가의 이동평균 대비 위치 피처)
+  context_symbol: "069500"         # 시장 맥락 종목 (같은 시각 수익률을 피처로 붙인다)
+
+signals:
+  orb:                             # 시가 범위 상단 돌파: 종가가 시가 범위 고가 + min_break_atr × 일 ATR 위
+    min_break_atr: 0.05
+  vwap_pullback:                   # 상승 추세(trend_window 분 수익률 > 0)에서 저가가 VWAP 에 max_dist_atr 이내로 접근, 종가는 VWAP 위
+    trend_window: 30
+    max_dist_atr: 0.1
+
+entry:
+  start: "09:15"                   # 결정 분봉의 시작 시각이 이 이후 (장 초반 15분은 시가 범위를 만드는 중)
+  end: "14:30"                     # 진입 분봉(결정 다음 분봉)의 시작 시각이 이 이하
+  # 승리 기준: 비용 차감 후 순수익률이 이 값을 넘어야 승리 (2026-10-22 결정, 본전 청산은 승리가 아니다)
+  min_win_return: 0.001
+  # 진입 판단: 모델의 비용 차감 기대 순수익률이 이 값을 넘을 때만 산다
+  min_expected_return: 0.0005
+
+exits:
+  hard_stop_atr: 0.5               # ① 초기 손절 = 진입가 − 0.5 × 일 ATR(원)
+  trail_atr: 0.5                   # ② 추적 손절 = 진입 후 최고가 − 0.5 × 일 ATR
+  trail_min_pct: 0.002             #    추적 폭 하한 (고점 대비)
+  trail_max_pct: 0.15              #    추적 폭 상한 (고점 대비)
+  breakeven_trigger_atr: 0.3       # ③ 고점 ≥ 진입가 + 0.3 × 일 ATR 이면 손절가를 비용 본전으로 (common.costs.breakeven_sell_price)
+  tighten_trigger_atr: 1.0         # ④ 고점 ≥ 진입가 + 1 × 일 ATR 이면 추적 배수를 tighten_trail_atr 로 좁힌다
+  tighten_trail_atr: 0.3           #    (trail_atr 이하여야 한다: 손절가가 고점에 대해 줄어들지 않게)
+  force_close: "15:15"             # ⑤ 이 시각에 끝나는 분봉(15:14 봉)의 종가로 남은 보유를 판다
