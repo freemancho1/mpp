@@ -133,6 +133,21 @@ def test_routine_skips_universe_when_daily_fails(cli, monkeypatch: pytest.Monkey
     assert "실패 daily" in capsys.readouterr().out
 
 
+def test_catalog_raw_saves_response_outside_db(cli, capsys: pytest.CaptureFixture[str]) -> None:
+    from mps.collect.quotes import INDEX_DAILY_PATH
+
+    cli.fake.raw[INDEX_DAILY_PATH] = [{"stck_bsop_date": "20160104", "bstp_nmix_prpr": "1918.76"},
+                                      {"stck_bsop_date": "20160105", "bstp_nmix_prpr": "1930.53"}]
+    assert cli("catalog", "raw", "index_daily", "--start", "2016-01-01", "--end", "2016-01-31") == 0
+    out = capsys.readouterr().out
+    assert "output2: 2행, 날짜 20160104~20160105" in out
+    assert "bstp_nmix_prpr" in out
+    saved = list((load_paths().data_root / "probe").glob("index_daily-0001-*.json"))
+    assert len(saved) == 1
+    with open_store() as store:
+        assert store.instruments.count() == 0     # DB 에는 아무것도 쓰지 않는다
+
+
 def test_keep_going_stop_on_blackout(cli, monkeypatch: pytest.MonkeyPatch) -> None:
     # 월요일 장중 시각: --keep-going 만이면 기다렸다 다시 돌지만, --stop-on-blackout 이면 바로 끝난다
     monkeypatch.setattr(cli.script, "now_kst", lambda: kst(dt.date(2026, 11, 2), dt.time(9, 0)))

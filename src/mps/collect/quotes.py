@@ -29,8 +29,17 @@ MINUTE_PATH: str = "/uapi/domestic-stock/v1/quotations/inquire-time-dailychartpr
 MINUTE_TR_ID: str = "FHKST03010230"      # 주식일별분봉조회: 과거 날짜의 1분봉
 DAILY_PATH: str = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
 DAILY_TR_ID: str = "FHKST03010100"       # 국내주식기간별시세 (일봉)
-# 수집 클라이언트가 보낼 수 있는 TR 전부. 실서버 키로 주문·계좌 조회가 나가지 않게 이 두 가지로 묶는다
-QUOTE_TR_IDS: frozenset[str] = frozenset({MINUTE_TR_ID, DAILY_TR_ID})
+INDEX_DAILY_PATH: str = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
+INDEX_DAILY_TR_ID: str = "FHKUP03500100"   # 국내주식업종기간별시세 (지수 일봉)
+INDEX_MINUTE_PATH: str = "/uapi/domestic-stock/v1/quotations/inquire-time-indexchartprice"
+INDEX_MINUTE_TR_ID: str = "FHKUP03500200"  # 업종 분봉조회 (지수 분봉)
+INVESTOR_DAILY_PATH: str = "/uapi/domestic-stock/v1/quotations/investor-trade-by-stock-daily"
+INVESTOR_DAILY_TR_ID: str = "FHPTJ04160001"   # 종목별 투자자매매동향(일별)
+INVESTOR_RECENT_PATH: str = "/uapi/domestic-stock/v1/quotations/inquire-investor"
+INVESTOR_RECENT_TR_ID: str = "FHKST01010900"  # 주식현재가 투자자 (최근 30일, 위 TR 이 짧을 때 대신)
+# 수집 클라이언트가 보낼 수 있는 TR 전부 (모두 시세 조회 FH*). 실서버 키로 주문·계좌 조회가 나가지 않게 여기로 묶는다
+QUOTE_TR_IDS: frozenset[str] = frozenset({MINUTE_TR_ID, DAILY_TR_ID, INDEX_DAILY_TR_ID, INDEX_MINUTE_TR_ID,
+                                          INVESTOR_DAILY_TR_ID, INVESTOR_RECENT_TR_ID})
 
 # 응답 한 번의 최대 행 수 (KIS API 고정값)
 MINUTE_PAGE_SIZE: int = 120

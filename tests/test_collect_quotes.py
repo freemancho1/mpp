@@ -87,8 +87,11 @@ def _enable_calls(config_dir: Path) -> None:
     kis_yaml.write_text(re.sub(r"^calls_enabled: .*$", "calls_enabled: true", text, flags=re.M), encoding="utf-8")
 
 
-def test_quote_tr_ids_are_only_the_two_quote_trs() -> None:
-    assert QUOTE_TR_IDS == {MINUTE_TR_ID, DAILY_TR_ID}
+def test_quote_tr_ids_are_quote_trs_only() -> None:
+    assert {MINUTE_TR_ID, DAILY_TR_ID} <= QUOTE_TR_IDS
+    # 시세 조회 TR 은 모두 FH 로 시작한다. 주문(TTTC/VTTC …)·계좌 조회 TR 이 섞이지 않았는지 본다
+    assert all(tr_id.startswith("FH") for tr_id in QUOTE_TR_IDS)
+    assert len(QUOTE_TR_IDS) == 6
 
 
 @pytest.mark.parametrize("server", ["PAPER", "LIVE"])

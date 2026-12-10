@@ -52,6 +52,8 @@ class FakeKis:
         self.daily: dict[str, list[dict[str, str]]] = {}
         self.fail: dict[tuple[str, dt.date | None], httpx.Response] = {}
         self.calls: list[tuple[str, str, str]] = []
+        # 그 밖의 경로 → 돌려줄 output2 행 (catalog raw 처럼 요청 값을 해석하지 않는 확인용)
+        self.raw: dict[str, list[dict[str, Any]]] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path, params = request.url.path, request.url.params
@@ -61,6 +63,9 @@ class FakeKis:
             return self._minute(params)
         if path == DAILY_PATH:
             return self._daily(params)
+        if path in self.raw:
+            self.calls.append(("raw", params.get("FID_INPUT_ISCD", ""), path))
+            return ok(self.raw[path])
         raise AssertionError(f"모르는 경로: {path}")
 
     def _minute(self, params: httpx.QueryParams) -> httpx.Response:

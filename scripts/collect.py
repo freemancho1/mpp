@@ -19,6 +19,7 @@
 
 KIS 로 확인만 (저장하지 않는다)
   collect.py catalog probe 069500 --day 2026-11-24
+  collect.py catalog raw index_daily --code 0001 --start 2016-01-01 --end 2016-03-31   # 원 응답을 <데이터 루트>/probe/ 에
 
 다른 PC 와 DB 주고받기 (KIS 를 부르지 않는다. docs/guides/wsl-home-backfill.md)
   collect.py export /mnt/c/mpp/mpp-home.sqlite3     # 지금 DB 의 사본 파일 하나를 만든다 (돌고 있어도 된다)
@@ -39,6 +40,7 @@ import argparse
 import contextlib
 import datetime as dt
 import fcntl
+import json
 import logging
 import re
 import sys
@@ -121,7 +123,7 @@ def needs_kis_lock(args: argparse.Namespace) -> bool:
     if getattr(args, "dry_run", False):
         return False
     if args.command == "catalog":
-        return args.action == "probe"
+        return args.action in ("probe", "raw")
     return args.command in KIS_COMMANDS
 
 
@@ -390,6 +392,8 @@ def cmd_catalog(args: argparse.Namespace, store: Store, make_client: ClientFacto
                   f"시총 {row['market_cap']}억{target}")
         print(f"{len(rows)}건")
         return 0
+    if args.action == "raw":
+        return _catalog_raw(args, make_client)
     # probe: KIS 로 확인만 한다
     if not _SYMBOL_RE.match(args.symbol):
         print(f"종목코드 형식이 잘못되었습니다: {args.symbol}")
@@ -441,6 +445,30 @@ def cmd_merge(args: argparse.Namespace, store: Store, make_client: ClientFactory
     log.info(message)
     # 종목군·수집 대상은 합치지 않았다. 합친 일봉으로 다시 계산해야 대상이 맞는다
     print("다음: collect.py universe 로 종목군을 다시 계산하고 collect.py status 로 확인한다 (routine 도 universe 를 돈다)")
+    return 0
+
+
+def _catalog_raw(args: argparse.Namespace, make_client: ClientFactory) -> int:
+    """새 시세 TR 원 응답을 한 번 받아 요약을 보이고 <데이터 루트>/probe/ 에 JSON 으로 남긴다 (DB 저장 안 함)."""
+    end = args.end or last_complete_day(now_kst(), load_minute_settings().blackout_end)
+    start = args.start or end - dt.timedelta(days=30)
+    print(quote_server_line())
+    with make_client() as client:
+        result = catalog.raw_probe(client, args.kind, args.code, start, end)
+    print(f"{result.kind} {result.tr_id} {result.params} (다음 페이지 표시 tr_cont={result.tr_cont!r})")
+    print(f"  응답: rt_cd={result.body.get('rt_cd')} msg={result.body.get('msg1')}")
+    for name, (rows, fields, first, last) in result.sections.items():
+        span = f", 날짜 {first}~{last}" if first else ""
+        print(f"  {name}: {rows}행{span}")
+        print(f"    필드: {', '.join(fields)}")
+    probe_dir = load_paths().data_root / "probe"
+    probe_dir.mkdir(parents=True, exist_ok=True)
+    stamp = now_kst().strftime("%Y%m%d-%H%M%S")
+    target = probe_dir / f"{result.kind}-{result.params.get('FID_INPUT_ISCD', '')}-{stamp}.json"
+    target.write_text(json.dumps({"kind": result.kind, "tr_id": result.tr_id, "params": result.params,
+                                  "tr_cont": result.tr_cont, "body": result.body}, ensure_ascii=False, indent=1),
+                      encoding="utf-8")
+    print(f"  원 응답: {target}")
     return 0
 
 
@@ -508,6 +536,11 @@ def build_parser() -> argparse.ArgumentParser:
     probe = catalog_actions.add_parser("probe", help="KIS 일봉·분봉이 나오는지 확인 (저장 안 함)")
     probe.add_argument("symbol")
     probe.add_argument("--day", type=date, help="분봉을 확인할 날짜 (기본: 다 나온 마지막 날)")
+    raw = catalog_actions.add_parser("raw", help="새 시세 TR(지수·투자자) 원 응답을 한 번 받아 본다 (DB 저장 안 함)")
+    raw.add_argument("kind", choices=sorted(catalog.RAW_KINDS))
+    raw.add_argument("--code", help="지수 업종코드(기본 0001 KOSPI) 또는 종목코드(기본 005930)")
+    raw.add_argument("--start", type=date, help="기간 시작 (기본: 끝 - 30일, 기간을 받는 TR 만)")
+    raw.add_argument("--end", type=date, help="기간 끝 (기본: 다 나온 마지막 날)")
 
     export = commands.add_parser("export", help="지금 DB 의 사본 파일을 만든다 (다른 PC 로 옮기기용)")
     export.add_argument("file", type=Path, help="만들 파일 (이미 있으면 쓰지 않는다)")
