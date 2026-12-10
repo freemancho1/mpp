@@ -34,8 +34,9 @@
 - 패키지를 새로 설치하거나 의존성을 추가할 때는 먼저 이유와 함께 확인받는다
 - 테스트: 저장소 루트에서 `conda run -n ai_dev pytest` (`pytest.ini` 가 `src/` 를 import 경로에 넣는다)
 - 수집 (`scripts/collect.py`, 모든 하위 명령은 `--help` 참조)
-  - 순서: `master` → `daily` → `universe` → `minute`
-  - 매일 이어 받기: `routine` (위 4단계 + 분봉 `--keep-going`). cron 이 평일 15:45 와 재부팅 뒤에 부른다 (2026-12-09 결정)
+  - 순서: `master` → `daily` → `index` → `universe` → `investor` → `minute`
+    - `index`: 지수 일봉, `investor`: 수집 대상 종목 투자자 매매동향 (2026-12-10 결정, 당일 값은 잠정치라 전날까지). 지수 분봉은 지수 ETF 분봉(069500, 229200)으로 대신한다
+  - 매일 이어 받기: `routine` (위 단계 + 분봉 `--keep-going`). cron 이 평일 15:45 와 재부팅 뒤에 부른다 (2026-12-09 결정)
     - 로그: `<데이터 루트>/logs/collect_routine.out`. KIS 를 부르는 명령은 `logs/collect.lock` 을 잡아 겹치면 건너뛴다
   - 상태: `status` (DB 만 읽는다, KIS 호출 없음)
   - 다른 PC 와 DB 주고받기: `export <파일>` (사본), `merge <파일> [--dry-run]` (수집 원본만 키 기준으로 합침, 수집 잠금을 잡는다)
@@ -43,6 +44,7 @@
     - 집 PC 는 `minute --keep-going --stop-on-blackout` 으로 돌린다 (장이 열리면 끝나 회사 PC routine 과 겹치지 않는다)
   - 대상 관리: `targets list|add|disable|enable|remove`
   - 탐색: `catalog groups|search` (DB 만 읽음), `catalog probe <코드> --day YYYY-MM-DD` (KIS 조회, 저장 안 함)
+    - `catalog raw <종류>`: 새 시세 TR 원 응답 확인 (KIS 1회, `<데이터 루트>/probe/` 에 JSON, DB 저장 안 함)
   - 분봉은 거래일 08:30~15:40 에 스스로 멈춘다. 끊기면 같은 명령을 다시 실행하면 빠진 것부터 이어 받는다
   - `minute --keep-going`: blackout·네트워크 끊김 뒤 스스로 다시 시작한다. 세션과 분리해 띄운다
     - `setsid nohup conda run --no-capture-output -n ai_dev python scripts/collect.py minute --keep-going > <데이터 루트>/logs/collect_minute.out 2>&1 < /dev/null &`

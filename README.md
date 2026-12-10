@@ -129,3 +129,4 @@
 - 2026-12-08: 시세 수집 서버를 `QUOTE_SERVER` 로 따로 정하고, 실서버는 조회 전용으로만 연다. 결정 기록: `docs/decisions/2026-12-08-live-quotes.md`
 - 2026-12-09: 매일 이어 받기(`collect.py routine`, cron), 학습 모듈(후보 방식 A·B·C 비교). 결정 기록: `docs/decisions/2026-12-09-daily-routine.md`, `docs/decisions/2026-12-09-train-candidates.md`
 - 2026-12-10: 과거 분봉 백필을 집 PC(WSL)에서 하고 회사 PC DB 로 합친다 (`collect.py export`, `merge`, `minute --stop-on-blackout`). 결정 기록: `docs/decisions/2026-12-10-home-backfill-merge.md`
+- 2026-12-10: 지수 일봉·종목별 투자자 매매동향 수집 추가, 지수 분봉은 KODEX 코스닥150(229200) 분봉으로 대신 (`collect.py index`, `investor`). 결정 기록: `docs/decisions/2026-12-10-more-datasets.md`
