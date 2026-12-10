@@ -3,10 +3,12 @@
 순서대로 한 번씩 돌린다 (매일 장 마감 후 다시 돌리면 그날 것까지 이어 받는다)
   conda run -n ai_dev python scripts/collect.py master      # 종목 마스터 → instruments
   conda run -n ai_dev python scripts/collect.py daily       # 일봉 백필 (KOSPI 주권 약 950종목 × 3호출 ≈ 50분)
+  conda run -n ai_dev python scripts/collect.py index       # 지수 일봉 (KOSPI·KOSDAQ·KOSPI200, 지수당 약 8호출)
   conda run -n ai_dev python scripts/collect.py universe    # 월별 거래대금 상위 → 수집 대상(universe, context)
+  conda run -n ai_dev python scripts/collect.py investor    # 수집 대상 종목 투자자 매매동향 (종목당 약 12호출)
   conda run -n ai_dev python scripts/collect.py minute      # 수집 대상 분봉 백필 (종목·날짜당 4호출)
 
-매일 이어 받기 (cron 이 거래일 장 마감 뒤 부른다. 위 4단계를 차례로 + 분봉은 --keep-going)
+매일 이어 받기 (cron 이 거래일 장 마감 뒤 부른다. 위 단계를 차례로 + 분봉은 --keep-going)
   conda run -n ai_dev python scripts/collect.py routine
 
 확인·관리 (DB 만 읽고 쓴다. KIS 를 부르지 않는다)
@@ -55,6 +57,8 @@ if str(SRC) not in sys.path:
 
 from mps.collect import catalog  # noqa: E402
 from mps.collect.daily import daily_symbols, load_daily_settings, plan_daily, run_daily  # noqa: E402
+from mps.collect.index import load_index_settings, plan_index, run_index  # noqa: E402
+from mps.collect.investor import investor_end, load_investor_settings, plan_investor, run_investor  # noqa: E402
 from mps.collect.master import collect_master  # noqa: E402
 from mps.collect.quotes import quote_client  # noqa: E402
 from mps.collect.minute import (  # noqa: E402
@@ -95,7 +99,7 @@ ClientFactory = Callable[[], KisRestClient]
 LOCK_FILE_NAME = "collect.lock"
 # 잠금을 잡는 명령 (--dry-run 은 KIS 를 부르지 않아 빼고, catalog 는 probe 만)
 # merge 는 KIS 를 부르지 않지만 DB 에 수천만 행을 쓰므로, 수집과 겹쳐 서로 쓰기 대기로 실패하지 않게 같은 잠금을 잡는다
-KIS_COMMANDS: frozenset[str] = frozenset({"master", "daily", "minute", "routine", "merge"})
+KIS_COMMANDS: frozenset[str] = frozenset({"master", "daily", "index", "investor", "minute", "routine", "merge"})
 
 
 @contextlib.contextmanager
@@ -200,6 +204,55 @@ def cmd_daily(args: argparse.Namespace, store: Store, make_client: ClientFactory
     return 0 if result.stopped == STOP_DONE else 1
 
 
+def cmd_index(args: argparse.Namespace, store: Store, make_client: ClientFactory) -> int:
+    """지수 일봉 백필·이어 받기. 기간 끝은 일봉과 같이 데이터가 다 나온 마지막 날."""
+    settings = load_index_settings()
+    minute = load_minute_settings()
+    now = now_kst()
+    end = args.end or last_complete_day(now, minute.blackout_end)
+    start = args.start or now.date() - dt.timedelta(days=settings.lookback_days)
+    pending = plan_index(store, list(settings.codes), end)
+    names = ", ".join(f"{code} {settings.codes[code]}" for code in pending)
+    message = f"지수 일봉 {start}~{end}: 대상 {len(settings.codes)}개, 이번에 받을 {len(pending)}개 ({names or '-'})"
+    print(message)
+    log.info(message)
+    if args.dry_run or not pending:
+        return 0
+    with make_client() as client:
+        result = run_index(client, store, pending, start, end, minute.max_consecutive_errors)
+    _report(result)
+    return 0 if result.stopped == STOP_DONE else 1
+
+
+def cmd_investor(args: argparse.Namespace, store: Store, make_client: ClientFactory) -> int:
+    """활성 수집 대상 종목의 투자자 매매동향 백필·이어 받기. 끝 날짜는 오늘을 뺀 마지막 거래일 (당일 값은 잠정치)."""
+    settings = load_investor_settings()
+    minute = load_minute_settings()
+    now = now_kst()
+    end = args.end or investor_end(now, minute.blackout_end)
+    start = args.start or now.date() - dt.timedelta(days=settings.lookback_days)
+    symbols = store.targets.active_symbols()
+    if not symbols:
+        print("수집 대상이 없습니다. collect.py universe 또는 targets add 를 먼저 실행하세요")
+        return 1
+    pending = plan_investor(store, symbols, end)
+    if args.max_symbols is not None:
+        pending = pending[:args.max_symbols]
+    # 30거래일(약 42달력일)씩 받는다
+    calls = len(pending) * ((end - start).days // 42 + 1)
+    minutes = calls / load_quote_settings().requests_per_second / 60
+    message = (f"투자자 매매동향 {start}~{end}: 대상 {len(symbols)}종목, 이번에 받을 {len(pending)}종목 "
+               f"(호출 약 {calls}번, 약 {minutes:.0f}분) / {quote_server_line()}")
+    print(message)
+    log.info(message)
+    if args.dry_run or not pending:
+        return 0
+    with make_client() as client:
+        result = run_investor(client, store, pending, start, end, minute.max_consecutive_errors)
+    _report(result)
+    return 0 if result.stopped == STOP_DONE else 1
+
+
 def cmd_minute(args: argparse.Namespace, store: Store, make_client: ClientFactory) -> int:
     settings = load_minute_settings()
     # --keep-going 이면 멈출 때마다 기다렸다가 계획을 다시 세워 이어 받는다
@@ -282,12 +335,13 @@ def cmd_universe(args: argparse.Namespace, store: Store, make_client: ClientFact
 
 
 def cmd_routine(args: argparse.Namespace, store: Store, make_client: ClientFactory) -> int:
-    """매일 장 마감 뒤 이어 받기: master → daily → universe → minute --keep-going. 출력: 종료 코드.
+    """매일 장 마감 뒤 이어 받기: master → daily → index → universe → investor → minute --keep-going. 출력: 종료 코드.
 
     기간은 각 단계 기본값(오늘 기준 lookback)이다. 이미 받은 것은 건너뛰므로 며칠 빠져도 다음 실행이 메운다.
     앞의 기간보다 오래된 데이터는 지우지 않는다 (1년 넘게 누적한다, 2026-12-09 결정).
     - master 실패: 이전 마스터로 계속한다 (신규 상장만 늦게 들어온다)
     - daily 실패: universe 를 건너뛴다 (반쪽 일봉으로 달 종목군을 고르면 안 된다). minute 은 기존 대상으로 돈다
+    - index·investor 실패: 다음 단계는 그대로 돈다 (피처용 보조 데이터라 다음 날 routine 이 메운다)
     """
     failed: list[str] = []
 
@@ -304,10 +358,13 @@ def cmd_routine(args: argparse.Namespace, store: Store, make_client: ClientFacto
 
     step("master", lambda: cmd_master(args, store, make_client))
     daily_args = argparse.Namespace(start=None, end=None, max_symbols=None, dry_run=False)
-    if step("daily", lambda: cmd_daily(daily_args, store, make_client)):
+    daily_ok = step("daily", lambda: cmd_daily(daily_args, store, make_client))
+    step("index", lambda: cmd_index(argparse.Namespace(start=None, end=None, dry_run=False), store, make_client))
+    if daily_ok:
         step("universe", lambda: cmd_universe(argparse.Namespace(start=None, end=None), store, make_client))
     else:
         log.warning("routine: daily 가 끝나지 않아 universe 를 건너뜀")
+    step("investor", lambda: cmd_investor(daily_args, store, make_client))
     minute_args = argparse.Namespace(start=None, end=None, max_tasks=None, dry_run=False, keep_going=True,
                                      ignore_blackout=False)
     step("minute", lambda: cmd_minute(minute_args, store, make_client))
@@ -328,7 +385,12 @@ def cmd_status(args: argparse.Namespace, store: Store, make_client: ClientFactor
     months = store.universe.months()
     print(f"월별 종목군: {len(months)}개월" + (f" ({months[0]}~{months[-1]})" if months else ""))
     print(f"일봉: {store.daily_bars.count()}행")
-    for dataset in ("daily", "minute"):
+    for row in store.index_daily_bars.span():
+        print(f"지수 일봉 {row['index_code']}: {row['count']}일 ({row['first']}~{row['last']})")
+    investor = store.investor_daily.span()
+    if investor["count"]:
+        print(f"투자자 매매동향: {investor['symbols']}종목, {investor['count']}행 ({investor['first']}~{investor['last']})")
+    for dataset in ("daily", "index_daily", "investor", "minute"):
         counts = ", ".join(f"{row['status']} {row['count']}" for row in store.collect_log.summary(dataset))
         print(f"수집 기록 {dataset}: {counts or '없음'}")
     day_counts = store.minute_bars.day_counts()
@@ -511,7 +573,18 @@ def build_parser() -> argparse.ArgumentParser:
     minute.add_argument("--stop-on-blackout", action="store_true",
                         help="--keep-going 이어도 장중(blackout)이 되면 기다리지 않고 끝낸다 (집 PC 백필용)")
 
-    commands.add_parser("routine", help="매일 이어 받기: master → daily → universe → minute --keep-going")
+    index = commands.add_parser("index", help="지수 일봉 백필 (kis.yaml index.codes)")
+    index.add_argument("--start", type=date, help="시작 날짜 (기본: 오늘 - index.lookback_days)")
+    index.add_argument("--end", type=date, help="끝 날짜 (기본: 일봉이 확정된 마지막 날)")
+    index.add_argument("--dry-run", action="store_true", help="받을 양만 계산한다")
+
+    investor = commands.add_parser("investor", help="수집 대상 종목 투자자 매매동향 백필")
+    investor.add_argument("--start", type=date, help="시작 날짜 (기본: 오늘 - investor.lookback_days)")
+    investor.add_argument("--end", type=date, help="끝 날짜 (기본: 오늘을 뺀 마지막 거래일, 당일 값은 잠정치)")
+    investor.add_argument("--max-symbols", type=int, help="이번 실행에서 받을 종목 수 상한 (시험용)")
+    investor.add_argument("--dry-run", action="store_true", help="받을 양만 계산한다")
+
+    commands.add_parser("routine", help="매일 이어 받기: master → daily → index → universe → investor → minute")
 
     commands.add_parser("status", help="수집 현황 (DB 만 읽음)")
 
@@ -551,7 +624,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-COMMANDS = {"master": cmd_master, "daily": cmd_daily, "universe": cmd_universe, "minute": cmd_minute,
+COMMANDS = {"master": cmd_master, "daily": cmd_daily, "index": cmd_index, "investor": cmd_investor,
+            "universe": cmd_universe, "minute": cmd_minute,
             "routine": cmd_routine, "status": cmd_status, "targets": cmd_targets, "catalog": cmd_catalog,
             "export": cmd_export, "merge": cmd_merge}
 

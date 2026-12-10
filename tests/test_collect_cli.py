@@ -123,6 +123,33 @@ def test_routine_runs_all_steps_and_resumes(cli, monkeypatch: pytest.MonkeyPatch
     assert new_days_only < minute_calls
 
 
+def test_routine_collects_index_and_investor(cli, monkeypatch: pytest.MonkeyPatch,
+                                             capsys: pytest.CaptureFixture[str]) -> None:
+    from tests.kis_fake import index_row, investor_row
+
+    days = [dt.date(2026, 10, 1) + dt.timedelta(days=i) for i in range(30)]
+    days = [day for day in days if day.weekday() < 5]
+    cli.fake.index_daily["0001"] = [index_row(day) for day in days]
+    cli.fake.investor["005930"] = [investor_row(day) for day in days]
+    # 금요일 장 마감 뒤: 투자자는 당일(잠정치)을 빼고 목요일까지
+    monkeypatch.setattr(cli.script, "now_kst", lambda: kst(dt.date(2026, 10, 30), dt.time(16, 0)))
+    assert cli("routine") == 0
+    with open_store() as store:
+        assert store.index_daily_bars.read_frame(["0001"])["date"].max() == dt.date(2026, 10, 30)
+        investor = store.investor_daily.read_frame(["005930"])
+        assert investor["date"].max() == dt.date(2026, 10, 29)
+        # 수집 대상에 없는 종목은 받지 않는다
+        assert set(store.investor_daily.read_frame()["symbol"]) == {"005930"}
+    capsys.readouterr()
+    assert cli("status") == 0
+    out = capsys.readouterr().out
+    assert "지수 일봉 0001:" in out and "투자자 매매동향: 1종목" in out
+    # 같은 날 다시 돌리면 지수·투자자는 묻지 않는다
+    before = cli.fake.count("index_daily") + cli.fake.count("investor")
+    assert cli("index") == 0 and cli("investor") == 0
+    assert cli.fake.count("index_daily") + cli.fake.count("investor") == before
+
+
 def test_routine_skips_universe_when_daily_fails(cli, monkeypatch: pytest.MonkeyPatch,
                                                  capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(cli.script, "now_kst", lambda: kst(dt.date(2026, 10, 30), dt.time(16, 0)))
