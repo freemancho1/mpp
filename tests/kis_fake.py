@@ -1,8 +1,10 @@
 """수집 테스트용 가짜 KIS 서버. 실제 KIS 는 부르지 않는다 (CLAUDE.md 7절).
 
-- 토큰 발급, 일봉(FHKST03010100), 일별 분봉(FHKST03010230) 경로를 흉내 낸다
+- 토큰 발급, 일봉(FHKST03010100), 일별 분봉(FHKST03010230), 지수 일봉(FHKUP03500100),
+  투자자 매매동향(FHPTJ04160001) 경로를 흉내 낸다
 - 분봉: 2026-10-21 모의 서버에서 받은 005930 2026-10-20 실제 응답(fixtures/kis)을 기본으로 쓴다
-- 페이지 규칙은 실제 KIS 와 같게: 분봉은 요청 시각 이전 최근 120개, 일봉은 기간 끝에서 최근 100개
+- 페이지 규칙은 실제 KIS 와 같게: 분봉은 요청 시각 이전 최근 120개, 일봉은 기간 끝에서 최근 100개,
+  지수 일봉은 기간 끝에서 최근 50개, 투자자는 기준일부터 거꾸로 30개 (2026-12-10 실측)
 """
 
 from __future__ import annotations
@@ -14,7 +16,16 @@ from typing import Any
 
 import httpx
 
-from mps.collect.quotes import DAILY_PAGE_SIZE, DAILY_PATH, MINUTE_PAGE_SIZE, MINUTE_PATH
+from mps.collect.quotes import (
+    DAILY_PAGE_SIZE,
+    DAILY_PATH,
+    INDEX_DAILY_PAGE_SIZE,
+    INDEX_DAILY_PATH,
+    INVESTOR_DAILY_PATH,
+    INVESTOR_PAGE_SIZE,
+    MINUTE_PAGE_SIZE,
+    MINUTE_PATH,
+)
 from mps.kis.rest import KisRestClient
 from tests.test_kis_rest import FakeTime, _client, _token_response
 
@@ -36,6 +47,25 @@ def daily_row(day: dt.date, close: int, value: int, volume: int = 1000) -> dict[
             "stck_lwpr": str(close), "stck_clpr": str(close), "acml_vol": str(volume), "acml_tr_pbmn": str(value)}
 
 
+INDEX_FIXTURE = Path(__file__).parent / "fixtures" / "kis" / "index_daily_0001_20261209.json"
+INVESTOR_FIXTURE = Path(__file__).parent / "fixtures" / "kis" / "investor_daily_005930_20261209.json"
+
+
+def index_row(day: dt.date, close: str = "2500.00") -> dict[str, str]:
+    """KIS 지수 일봉 응답 행 하나 (실측 fixture 첫 행의 모양, 시가=고가=저가=종가)."""
+    row = dict(json.loads(INDEX_FIXTURE.read_text(encoding="utf-8"))["output2"][0])
+    row.update(stck_bsop_date=day.strftime("%Y%m%d"), bstp_nmix_prpr=close, bstp_nmix_oprc=close,
+               bstp_nmix_hgpr=close, bstp_nmix_lwpr=close)
+    return row
+
+
+def investor_row(day: dt.date, frgn_qty: int = 100) -> dict[str, str]:
+    """KIS 투자자 매매동향 응답 행 하나 (실측 fixture 첫 행의 모양)."""
+    row = dict(json.loads(INVESTOR_FIXTURE.read_text(encoding="utf-8"))["output2"][0])
+    row.update(stck_bsop_date=day.strftime("%Y%m%d"), frgn_ntby_qty=str(frgn_qty))
+    return row
+
+
 def ok(output2: list[dict[str, Any]]) -> httpx.Response:
     return httpx.Response(200, json={"rt_cd": "0", "msg_cd": "MCA00000", "msg1": "정상처리 되었습니다.",
                                      "output1": {}, "output2": output2})
@@ -50,6 +80,8 @@ class FakeKis:
     def __init__(self) -> None:
         self.minute: dict[tuple[str, dt.date], list[dict[str, Any]]] = {}
         self.daily: dict[str, list[dict[str, str]]] = {}
+        self.index_daily: dict[str, list[dict[str, str]]] = {}
+        self.investor: dict[str, list[dict[str, str]]] = {}
         self.fail: dict[tuple[str, dt.date | None], httpx.Response] = {}
         self.calls: list[tuple[str, str, str]] = []
         # 그 밖의 경로 → 돌려줄 output2 행 (catalog raw 처럼 요청 값을 해석하지 않는 확인용)
@@ -63,6 +95,20 @@ class FakeKis:
             return self._minute(params)
         if path == DAILY_PATH:
             return self._daily(params)
+        if path == INDEX_DAILY_PATH:
+            code, low, high = params["FID_INPUT_ISCD"], params["FID_INPUT_DATE_1"], params["FID_INPUT_DATE_2"]
+            self.calls.append(("index_daily", code, high))
+            rows = sorted((row for row in self.index_daily.get(code, []) if low <= row["stck_bsop_date"] <= high),
+                          key=lambda row: row["stck_bsop_date"], reverse=True)[:INDEX_DAILY_PAGE_SIZE]
+            return ok(rows)
+        if path == INVESTOR_DAILY_PATH:
+            symbol, high = params["FID_INPUT_ISCD"], params["FID_INPUT_DATE_1"]
+            self.calls.append(("investor", symbol, high))
+            if (symbol, None) in self.fail:
+                return self.fail[(symbol, None)]
+            rows = sorted((row for row in self.investor.get(symbol, []) if row["stck_bsop_date"] <= high),
+                          key=lambda row: row["stck_bsop_date"], reverse=True)[:INVESTOR_PAGE_SIZE]
+            return ok(rows)
         if path in self.raw:
             self.calls.append(("raw", params.get("FID_INPUT_ISCD", ""), path))
             return ok(self.raw[path])

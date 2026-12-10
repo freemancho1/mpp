@@ -1,4 +1,4 @@
-"""KIS 시세 조회: 일봉·1분봉을 받아 저장소 형식의 DataFrame 으로 바꾼다.
+"""KIS 시세 조회: 일봉·1분봉·지수 일봉·투자자 매매동향을 받아 저장소 형식의 DataFrame 으로 바꾼다.
 
 - 이 파일은 DB 를 모른다. 받고 해석하는 데까지만 하고, 저장은 daily.py·minute.py 가 한다
   (catalog probe 처럼 저장하지 않고 확인만 할 때도 같은 함수를 쓴다)
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from decimal import Decimal, InvalidOperation
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,8 @@ import pandas as pd
 from mps.common.timeutil import KST, kst
 from mps.kis.rest import KisRestClient, load_quote_credentials, load_quote_settings
 from mps.store.daily_bars import DAILY_COLUMNS
+from mps.store.index_daily_bars import INDEX_DAILY_COLUMNS
+from mps.store.investor_daily import INVESTOR_COLUMNS
 from mps.store.minute_bars import MINUTE_COLUMNS
 
 log = logging.getLogger(__name__)
@@ -44,6 +47,13 @@ QUOTE_TR_IDS: frozenset[str] = frozenset({MINUTE_TR_ID, DAILY_TR_ID, INDEX_DAILY
 # 응답 한 번의 최대 행 수 (KIS API 고정값)
 MINUTE_PAGE_SIZE: int = 120
 DAILY_PAGE_SIZE: int = 100
+INDEX_DAILY_PAGE_SIZE: int = 50      # 지수 일봉 (2026-12-10 실측)
+INVESTOR_PAGE_SIZE: int = 30         # 투자자 매매동향 일별: 기준일부터 거꾸로 30거래일 (2026-12-10 실측)
+# KIS 응답 단위 → 저장 단위 (2026-12-10 실측: 지수 거래량 천주, 지수·투자자 대금 백만원)
+KIS_THOUSAND_SHARES: int = 1_000
+KIS_MILLION_WON: int = 1_000_000
+# 투자자 페이지 수 상한 (30거래일씩, 10년 ≈ 84). 응답 이상으로 끝없이 도는 것을 막는다
+_MAX_INVESTOR_PAGES: int = 120
 # 하루치 분봉 조회 페이지 수 상한 (정규장 381봉 = 4페이지). 응답 이상으로 끝없이 도는 것을 막는다
 _MAX_MINUTE_PAGES: int = 12
 
@@ -201,6 +211,123 @@ def fetch_daily(client: KisRestClient, symbol: str, start: dt.date, end: dt.date
             break
         page_end = min(in_range) - dt.timedelta(days=1)
     return parse_daily_rows(rows, symbol, start, end)
+
+
+# ----- 지수 일봉 -----
+
+def points_to_centi(value: str) -> int:
+    """KIS 지수 문자열('5260.88') → 0.01포인트 정수(526088). 소수 셋째 자리 이하가 있으면 QuoteFormatError.
+
+    float 를 거치면 5260.88 * 100 이 526087.99… 가 될 수 있어 Decimal 로 바꾼다.
+    """
+    try:
+        centi = Decimal(str(value)) * 100
+    except InvalidOperation as e:
+        raise QuoteFormatError(f"지수 값이 숫자가 아닙니다: {value!r}") from e
+    if centi != centi.to_integral_value():
+        raise QuoteFormatError(f"지수 값이 0.01포인트 단위가 아닙니다: {value!r}")
+    return int(centi)
+
+
+def _ymd(value: str) -> dt.date:
+    return dt.datetime.strptime(value, "%Y%m%d").date()
+
+
+def parse_index_daily_rows(rows: Iterable[dict[str, Any]], code: str, start: dt.date, end: dt.date) -> pd.DataFrame:
+    """KIS 지수 일봉 응답(output2) → INDEX_DAILY_COLUMNS (start~end, date 오름차순, OHLC 0.01포인트, 거래량 주, 대금 원)."""
+    by_day: dict[dt.date, dict[str, Any]] = {}
+    for row in rows:
+        if not row.get("stck_bsop_date"):
+            continue
+        day = _ymd(row["stck_bsop_date"])
+        if not start <= day <= end:
+            continue
+        by_day[day] = {
+            "index_code": code, "date": day,
+            "open": points_to_centi(row["bstp_nmix_oprc"]), "high": points_to_centi(row["bstp_nmix_hgpr"]),
+            "low": points_to_centi(row["bstp_nmix_lwpr"]), "close": points_to_centi(row["bstp_nmix_prpr"]),
+            "volume": int(row["acml_vol"]) * KIS_THOUSAND_SHARES,
+            "value": int(row["acml_tr_pbmn"]) * KIS_MILLION_WON,
+        }
+    frame = pd.DataFrame([by_day[day] for day in sorted(by_day)], columns=list(INDEX_DAILY_COLUMNS))
+    if not frame.empty:
+        _check_ohlcv(frame, f"지수 {code} 일봉")
+    return frame
+
+
+def fetch_index_daily(client: KisRestClient, code: str, start: dt.date, end: dt.date) -> pd.DataFrame:
+    """지수 하나의 일봉 (start~end). 한 번에 50일까지라 end 에서부터 거꾸로 넘긴다. 1년치 ≈ 5~6번 호출."""
+    rows: list[dict[str, Any]] = []
+    page_end = end
+    while page_end >= start:
+        response = client.get(INDEX_DAILY_PATH, INDEX_DAILY_TR_ID, {
+            "FID_COND_MRKT_DIV_CODE": "U",                 # U = 업종(지수)
+            "FID_INPUT_ISCD": code,
+            "FID_INPUT_DATE_1": start.strftime("%Y%m%d"), "FID_INPUT_DATE_2": page_end.strftime("%Y%m%d"),
+            "FID_PERIOD_DIV_CODE": "D",
+        })
+        page = [row for row in response.body.get("output2") or [] if row.get("stck_bsop_date")]
+        in_range = [day for day in (_ymd(row["stck_bsop_date"]) for row in page) if start <= day <= page_end]
+        rows.extend(page)
+        # 한 페이지보다 적게 왔으면 시작일까지 다 받은 것이다
+        if len(in_range) < INDEX_DAILY_PAGE_SIZE:
+            break
+        page_end = min(in_range) - dt.timedelta(days=1)
+    return parse_index_daily_rows(rows, code, start, end)
+
+
+# ----- 종목별 투자자 매매동향 (일별) -----
+
+# 컬럼으로 두는 순매수 필드: 응답 필드 → (저장 컬럼, 단위 배수)
+_INVESTOR_CORE: dict[str, tuple[str, int]] = {
+    "frgn_ntby_qty": ("frgn_qty", 1), "orgn_ntby_qty": ("orgn_qty", 1), "prsn_ntby_qty": ("prsn_qty", 1),
+    "frgn_ntby_tr_pbmn": ("frgn_value", KIS_MILLION_WON), "orgn_ntby_tr_pbmn": ("orgn_value", KIS_MILLION_WON),
+    "prsn_ntby_tr_pbmn": ("prsn_value", KIS_MILLION_WON),
+}
+
+
+def parse_investor_rows(rows: Iterable[dict[str, Any]], symbol: str, start: dt.date, end: dt.date) -> pd.DataFrame:
+    """KIS 투자자 매매동향 응답(output2) → INVESTOR_COLUMNS (start~end, date 오름차순).
+
+    외국인·기관계·개인 순매수는 수량(주)·대금(원) 컬럼으로, 그 밖의 투자자 순매수(이름에 ntby 가 든 필드)는
+    extra 에 KIS 단위 그대로 둔다 (수량 주, 대금 백만원). 매수·매도 원값은 순매수로 충분해 버린다.
+    """
+    by_day: dict[dt.date, dict[str, Any]] = {}
+    for row in rows:
+        if not row.get("stck_bsop_date"):
+            continue
+        day = _ymd(row["stck_bsop_date"])
+        if not start <= day <= end:
+            continue
+        record: dict[str, Any] = {"symbol": symbol, "date": day}
+        for field_name, (column, scale) in _INVESTOR_CORE.items():
+            record[column] = int(row[field_name]) * scale
+        record["extra"] = {key: int(value) for key, value in row.items()
+                           if "ntby" in key and key not in _INVESTOR_CORE and str(value).lstrip("-").isdigit()}
+        by_day[day] = record
+    return pd.DataFrame([by_day[day] for day in sorted(by_day)], columns=list(INVESTOR_COLUMNS))
+
+
+def fetch_investor_daily(client: KisRestClient, symbol: str, start: dt.date, end: dt.date) -> pd.DataFrame:
+    """한 종목 투자자 매매동향 (start~end). 기준일부터 거꾸로 30거래일씩 넘긴다. 1년치 ≈ 9번 호출."""
+    rows: list[dict[str, Any]] = []
+    page_end = end
+    for _ in range(_MAX_INVESTOR_PAGES):
+        response = client.get(INVESTOR_DAILY_PATH, INVESTOR_DAILY_TR_ID, {
+            "FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": symbol,
+            "FID_INPUT_DATE_1": page_end.strftime("%Y%m%d"),   # 이 날부터 거꾸로
+            "FID_ORG_ADJ_PRC": "", "FID_ETC_CLS_CODE": "",
+        })
+        page = [row for row in response.body.get("output2") or [] if row.get("stck_bsop_date")]
+        days = [day for day in (_ymd(row["stck_bsop_date"]) for row in page) if day <= page_end]
+        rows.extend(page)
+        # 덜 찼으면 상장일까지 다 받은 것, 시작일에 닿았으면 그만 받는다
+        if len(days) < INVESTOR_PAGE_SIZE or min(days) <= start:
+            break
+        page_end = min(days) - dt.timedelta(days=1)
+    else:
+        log.warning("%s: 투자자 매매동향 페이지 수 상한(%d)에 걸렸습니다", symbol, _MAX_INVESTOR_PAGES)
+    return parse_investor_rows(rows, symbol, start, end)
 
 
 # ----- 검사 -----
