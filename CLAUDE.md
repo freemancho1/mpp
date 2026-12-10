@@ -38,6 +38,9 @@
   - 매일 이어 받기: `routine` (위 4단계 + 분봉 `--keep-going`). cron 이 평일 15:45 와 재부팅 뒤에 부른다 (2026-12-09 결정)
     - 로그: `<데이터 루트>/logs/collect_routine.out`. KIS 를 부르는 명령은 `logs/collect.lock` 을 잡아 겹치면 건너뛴다
   - 상태: `status` (DB 만 읽는다, KIS 호출 없음)
+  - 다른 PC 와 DB 주고받기: `export <파일>` (사본), `merge <파일> [--dry-run]` (수집 원본만 키 기준으로 합침, 수집 잠금을 잡는다)
+    - 2026-12-10 결정: 과거 분봉 백필은 주말에 집 PC(WSL)에서 돌리고 월요일에 합친다. 안내 `docs/guides/wsl-home-backfill.md`
+    - 집 PC 는 `minute --keep-going --stop-on-blackout` 으로 돌린다 (장이 열리면 끝나 회사 PC routine 과 겹치지 않는다)
   - 대상 관리: `targets list|add|disable|enable|remove`
   - 탐색: `catalog groups|search` (DB 만 읽음), `catalog probe <코드> --day YYYY-MM-DD` (KIS 조회, 저장 안 함)
   - 분봉은 거래일 08:30~15:40 에 스스로 멈춘다. 끊기면 같은 명령을 다시 실행하면 빠진 것부터 이어 받는다

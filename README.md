@@ -89,6 +89,7 @@
 - `notebooks/`: mppx 실습용 단계별 노트북 (모듈별 폴더, 예: `notebooks/collect/`). 운영 코드와 분리한다
 - `tests/`: 모듈별 테스트, `fixtures/kis/` 저장된 KIS 응답
 - `docs/decisions/`: 결정 기록
+- `docs/guides/`: 사람이 따라 하는 작업 안내 (예: 집 PC WSL 백필 `wsl-home-backfill.md`)
 
 ##### 4.3 mpp 와 mppx
 
@@ -127,3 +128,4 @@
 - 2026-11-25: 저장소 리셋. 4개 모듈(수집·학습·거래·통계)과 SQLite CRUD 저장소 구조로 재시작. 결정 기록: `docs/decisions/2026-11-25-reset.md`
 - 2026-12-08: 시세 수집 서버를 `QUOTE_SERVER` 로 따로 정하고, 실서버는 조회 전용으로만 연다. 결정 기록: `docs/decisions/2026-12-08-live-quotes.md`
 - 2026-12-09: 매일 이어 받기(`collect.py routine`, cron), 학습 모듈(후보 방식 A·B·C 비교). 결정 기록: `docs/decisions/2026-12-09-daily-routine.md`, `docs/decisions/2026-12-09-train-candidates.md`
+- 2026-12-10: 과거 분봉 백필을 집 PC(WSL)에서 하고 회사 PC DB 로 합친다 (`collect.py export`, `merge`, `minute --stop-on-blackout`). 결정 기록: `docs/decisions/2026-12-10-home-backfill-merge.md`
