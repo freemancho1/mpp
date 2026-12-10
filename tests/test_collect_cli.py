@@ -133,6 +133,15 @@ def test_routine_skips_universe_when_daily_fails(cli, monkeypatch: pytest.Monkey
     assert "실패 daily" in capsys.readouterr().out
 
 
+def test_keep_going_stop_on_blackout(cli, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 월요일 장중 시각: --keep-going 만이면 기다렸다 다시 돌지만, --stop-on-blackout 이면 바로 끝난다
+    monkeypatch.setattr(cli.script, "now_kst", lambda: kst(dt.date(2026, 11, 2), dt.time(9, 0)))
+    monkeypatch.setattr(cli.script.time, "sleep", lambda seconds: pytest.fail("기다리면 안 된다"))
+    assert cli("master") == 0
+    assert cli("minute", "--keep-going", "--stop-on-blackout") == 1
+    assert cli.fake.count("minute") == 0
+
+
 def test_kis_lock_blocks_second_collector(cli, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli("master") == 0
     logs_dir = load_paths().logs_dir

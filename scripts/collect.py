@@ -29,6 +29,7 @@ KIS 로 확인만 (저장하지 않는다)
 - 같은 APP KEY 로 KIS 를 부르는 다른 프로세스(mppx 포함)와 동시에 돌리지 않는다
   KIS 를 부르는 명령은 <로그 폴더>/collect.lock 을 잡는다. 이미 잡혀 있으면 아무것도 하지 않고 끝난다
 - minute 은 거래일 08:30~15:40 에 멈춘다. --keep-going 이면 스스로 다시 시작한다 (setsid nohup 으로 띄운다)
+  --stop-on-blackout 을 더하면 장이 열릴 때 다시 기다리지 않고 끝낸다 (집 PC 주말 백필용)
 - 로그: <데이터 루트>/logs/collect.log
 """
 
@@ -208,6 +209,10 @@ def cmd_minute(args: argparse.Namespace, store: Store, make_client: ClientFactor
             log.warning("분봉 실행 중 KIS 호출 실패: %s", e)
             stopped = STOP_NETWORK
         if stopped not in RETRYABLE_STOPS or not args.keep_going:
+            break
+        # 집 PC 백필용: 장이 열리면 끝낸다. 기다렸다 15:40 에 다시 돌면 회사 PC 의 routine 과 같은 키로 겹친다
+        if stopped == STOP_BLACKOUT and getattr(args, "stop_on_blackout", False):
+            log.info("--stop-on-blackout: 장중(blackout)이라 끝냄")
             break
         # 장중이면 끝날 때까지, 네트워크·호출 한도면 정해진 시간만큼 기다린다
         wait = seconds_until(now_kst(), settings.blackout_end) if stopped == STOP_BLACKOUT else 0.0
@@ -475,6 +480,8 @@ def build_parser() -> argparse.ArgumentParser:
     minute.add_argument("--keep-going", action="store_true", help="멈춰도 기다렸다가 스스로 다시 시작한다")
     minute.add_argument("--ignore-blackout", action="store_true",
                         help="장중에도 돌린다 (같은 키를 쓰는 매매 엔진이 없을 때만)")
+    minute.add_argument("--stop-on-blackout", action="store_true",
+                        help="--keep-going 이어도 장중(blackout)이 되면 기다리지 않고 끝낸다 (집 PC 백필용)")
 
     commands.add_parser("routine", help="매일 이어 받기: master → daily → universe → minute --keep-going")
 
