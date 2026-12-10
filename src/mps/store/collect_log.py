@@ -18,6 +18,8 @@ from mps.store.base import Repository, date_from_db, date_to_db, now_db
 
 DATASETS: tuple[str, ...] = ("minute", "daily")
 STATUSES: tuple[str, ...] = ("ok", "empty", "error")
+# 상태의 좋은 정도 (DB 합치기 규칙용 SQL 식, {} 에 테이블 이름)
+_RANK: str = "(CASE {}.status WHEN 'ok' THEN 2 WHEN 'empty' THEN 1 ELSE 0 END)"
 
 
 class CollectLogRepository(Repository):
@@ -26,6 +28,11 @@ class CollectLogRepository(Repository):
     table = "collect_log"
     key_columns = ("dataset", "symbol", "date")
     columns = ("dataset", "symbol", "date", "status", "rows", "message", "checked_at")
+    # 합칠 때: ok > empty > error 순으로 더 나은 결과를 쓰고, 같으면 나중 기록을 쓴다
+    # 한쪽 PC 가 받은 분봉(ok)을 다른 쪽의 오류(error) 기록이 덮어 다시 받게 되는 일을 막는다
+    merge_update_when = (f"{_RANK.format('excluded')} > {_RANK.format('collect_log')} OR "
+                         f"({_RANK.format('excluded')} = {_RANK.format('collect_log')} "
+                         f"AND excluded.checked_at > collect_log.checked_at)")
 
     def record(self, dataset: str, symbol: str, day: dt.date, status: str, rows: int = 0, message: str = "") -> None:
         """결과 한 건을 남긴다 (같은 키가 있으면 교체)."""

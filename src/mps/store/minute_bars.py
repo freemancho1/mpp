@@ -25,6 +25,8 @@ class MinuteBarRepository(Repository):
     table = "minute_bars"
     key_columns = ("symbol", "ts")
     columns = ("symbol", "ts", "date", "open", "high", "low", "close", "volume", "acml_value")
+    # 합칠 때: 이미 있는 봉은 그대로 둔다 (하루치를 다 받은 뒤에만 저장하고 지난 분봉은 바뀌지 않는다)
+    merge_update_when = None
 
     def upsert_frame(self, frame: pd.DataFrame) -> int:
         """분봉 DataFrame 을 upsert 한다.

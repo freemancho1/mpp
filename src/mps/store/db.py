@@ -88,6 +88,50 @@ class Database:
             raise
         self._conn.execute("COMMIT")
 
+    # ----- 다른 DB 파일 -----
+
+    @contextmanager
+    def attached(self, path: Path | str, schema: str) -> Iterator[None]:
+        """다른 DB 파일을 schema 이름으로 붙였다가 with 블록이 끝나면 뗀다 (DB 합치기용).
+
+        예외: 파일이 없거나, 이 DB 와 같은 파일이거나, 스키마 버전이 0(빈 파일)이거나 코드보다 높으면 StoreError
+        """
+        if not schema.isidentifier():
+            raise ValueError(f"schema 이름이 잘못되었습니다: {schema!r}")
+        source = Path(path).expanduser().resolve()
+        if not source.is_file():
+            raise StoreError(f"DB 파일이 없습니다: {source}")
+        if self.path != MEMORY and source == Path(self.path).expanduser().resolve():
+            raise StoreError("자기 자신과는 합칠 수 없습니다")
+        self._conn.execute(f"ATTACH DATABASE ? AS {schema}", (str(source),))
+        try:
+            version = int(self.query_value(f"PRAGMA {schema}.user_version"))
+            # 버전 0 = 마이그레이션 전 빈 파일 또는 SQLite 가 아닌 파일. 높으면 이 코드가 모르는 테이블 모양이다
+            if version < 1 or version > self.latest_version:
+                raise StoreError(f"붙인 DB 의 스키마 버전({version})을 이 코드(1~{self.latest_version})가 다룰 수 없습니다")
+            yield
+        finally:
+            self._conn.execute(f"DETACH DATABASE {schema}")
+
+    def backup_to(self, path: Path | str) -> Path:
+        """이 DB 를 새 파일 하나로 복사한다 (SQLite backup API, 다른 프로세스가 쓰는 중이어도 한 시점의 사본).
+
+        WAL 모드에서 DB 파일만 복사하면 -wal 에 남은 최근 커밋을 빠뜨릴 수 있어 파일 복사 대신 이것을 쓴다.
+        예외: 대상 파일이 이미 있으면 StoreError (덮어쓰지 않는다)
+        """
+        target = Path(path).expanduser()
+        if target.exists():
+            raise StoreError(f"이미 있는 파일에는 쓰지 않습니다: {target}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        destination = sqlite3.connect(str(target))
+        try:
+            self._conn.backup(destination)
+            # 사본은 파일 하나로 옮기므로 -wal 없이 완결되게 롤백 저널 모드로 둔다 (열 때 Database 가 다시 WAL 로 바꾼다)
+            destination.execute("PRAGMA journal_mode = DELETE")
+        finally:
+            destination.close()
+        return target
+
     # ----- 실행 -----
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Cursor:

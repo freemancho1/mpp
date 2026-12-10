@@ -20,6 +20,8 @@ class InstrumentRepository(Repository):
     key_columns = ("symbol",)
     columns = ("symbol", "name", "market", "group_code", "is_preferred", "is_kospi200", "is_spac", "is_managed",
                "is_halted", "listed_date", "base_price", "market_cap", "extra_json", "master_date", "updated_at")
+    # 합칠 때: 나중에 받은 마스터를 쓴다
+    merge_update_when = "excluded.updated_at > instruments.updated_at"
 
     def symbols(self, groups: Sequence[str] | None = None, market: str | None = None) -> list[str]:
         """종목코드 목록 (오름차순). groups: 증권 그룹코드 목록 (None 이면 전부), market: 시장 (None 이면 전부)."""

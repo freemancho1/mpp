@@ -81,6 +81,8 @@ class Repository:
     table: ClassVar[str]
     key_columns: ClassVar[tuple[str, ...]]
     columns: ClassVar[tuple[str, ...]]   # 키를 포함한 전체 컬럼
+    # merge_from 에서 키가 겹칠 때 들어온 행(excluded)으로 바꿀 조건 (SQL). None 이면 이 DB 의 행을 그대로 둔다
+    merge_update_when: ClassVar[str | None] = None
 
     def __init__(self, db: Database) -> None:
         self.db = db
@@ -200,6 +202,28 @@ class Repository:
                f"ON CONFLICT ({', '.join(self.key_columns)}) {update_sql}")
         self.db.executemany(sql, ([record[name] for name in names] for record in records))
         return len(records)
+
+    def merge_from(self, schema: str, where: Mapping[str, Any] | None = None) -> int:
+        """ATTACH 한 다른 DB(schema)의 같은 테이블 행을 키 기준으로 이 DB 에 합친다 (한 트랜잭션).
+
+        입력: schema (Database.attached 로 붙인 이름), where (원본에서 고를 행 조건, 큰 테이블을 나눠 합칠 때)
+        출력: 추가하거나 바꾼 행 수
+        - 키가 없으면 추가, 있으면 merge_update_when 이 참일 때만 들어온 행으로 바꾼다. 행을 지우지 않는다
+        """
+        if not schema.isidentifier():
+            raise ValueError(f"schema 이름이 잘못되었습니다: {schema!r}")
+        names = ", ".join(self.columns)
+        clause, values = self._where_clause(where)
+        non_keys = [name for name in self.columns if name not in self.key_columns]
+        conflict = "DO NOTHING"
+        if self.merge_update_when is not None and non_keys:
+            conflict = (f"DO UPDATE SET {', '.join(f'{name} = excluded.{name}' for name in non_keys)} "
+                        f"WHERE {self.merge_update_when}")
+        # SELECT 뒤에 바로 ON CONFLICT 가 오면 SQLite 가 JOIN 의 ON 으로 읽으므로 WHERE 를 반드시 둔다
+        sql = (f"INSERT INTO main.{self.table} ({names}) SELECT {names} FROM {schema}.{self.table} "
+               f"{clause or 'WHERE 1'} ON CONFLICT ({', '.join(self.key_columns)}) {conflict}")
+        with self.db.transaction():
+            return self.db.execute(sql, values).rowcount
 
 
 __all__ = [

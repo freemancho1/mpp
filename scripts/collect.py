@@ -20,6 +20,11 @@
 KIS 로 확인만 (저장하지 않는다)
   collect.py catalog probe 069500 --day 2026-11-24
 
+다른 PC 와 DB 주고받기 (KIS 를 부르지 않는다. docs/guides/wsl-home-backfill.md)
+  collect.py export /mnt/c/mpp/mpp-home.sqlite3     # 지금 DB 의 사본 파일 하나를 만든다 (돌고 있어도 된다)
+  collect.py merge ~/mpp-home.sqlite3 --dry-run     # 들어올 양만 센다
+  collect.py merge ~/mpp-home.sqlite3               # 수집 원본(마스터·일봉·분봉·기록)을 이 DB 에 합친다
+
 공통 규칙
 - 같은 APP KEY 로 KIS 를 부르는 다른 프로세스(mppx 포함)와 동시에 돌리지 않는다
   KIS 를 부르는 명령은 <로그 폴더>/collect.lock 을 잡는다. 이미 잡혀 있으면 아무것도 하지 않고 끝난다
@@ -72,6 +77,8 @@ from mps.common.timeutil import now_kst  # noqa: E402
 from mps.kis.master import load_master_sources  # noqa: E402
 from mps.kis.rest import KisApiError, KisRestClient, load_quote_settings  # noqa: E402
 from mps.store import Store, open_store  # noqa: E402
+from mps.store.db import StoreError  # noqa: E402
+from mps.store.merge import merge_collected, preview_merge  # noqa: E402
 from mps.store.targets import SOURCES  # noqa: E402
 
 log = logging.getLogger("collect")
@@ -84,7 +91,8 @@ ClientFactory = Callable[[], KisRestClient]
 # KIS 를 부르는 명령끼리 동시에 돌지 않게 잡는 잠금 파일 (로그 폴더 안)
 LOCK_FILE_NAME = "collect.lock"
 # 잠금을 잡는 명령 (--dry-run 은 KIS 를 부르지 않아 빼고, catalog 는 probe 만)
-KIS_COMMANDS: frozenset[str] = frozenset({"master", "daily", "minute", "routine"})
+# merge 는 KIS 를 부르지 않지만 DB 에 수천만 행을 쓰므로, 수집과 겹쳐 서로 쓰기 대기로 실패하지 않게 같은 잠금을 잡는다
+KIS_COMMANDS: frozenset[str] = frozenset({"master", "daily", "minute", "routine", "merge"})
 
 
 @contextlib.contextmanager
@@ -395,6 +403,42 @@ def cmd_catalog(args: argparse.Namespace, store: Store, make_client: ClientFacto
     return 0
 
 
+def cmd_export(args: argparse.Namespace, store: Store, make_client: ClientFactory) -> int:
+    """지금 DB 를 사본 파일 하나로 만든다 (다른 PC 로 옮기기용). 이미 있는 파일에는 쓰지 않는다."""
+    try:
+        target = store.db.backup_to(args.file)
+    except StoreError as e:
+        print(f"내보내기 실패: {e}")
+        return 1
+    size_mb = target.stat().st_size / 1024 / 1024
+    message = f"내보냄: {target} ({size_mb:,.0f}MB)"
+    print(message)
+    log.info(message)
+    return 0
+
+
+def cmd_merge(args: argparse.Namespace, store: Store, make_client: ClientFactory) -> int:
+    """다른 PC 에서 가져온 DB 의 수집 원본을 이 DB 에 합친다. 원본 파일은 읽기만 한다."""
+    try:
+        preview = preview_merge(store, args.file)
+        rows = ", ".join(f"{table} {count:,}" for table, count in preview.source_rows.items())
+        days = f"{preview.minute_days[0]}~{preview.minute_days[1]}" if preview.minute_days else "없음"
+        print(f"원본 {args.file}: {rows}")
+        print(f"원본 분봉 기간: {days}, 이 DB 에 새로 들어올 분봉 종목·날짜(ok): {preview.new_minute_ok:,}")
+        if args.dry_run:
+            return 0
+        counts = merge_collected(store, args.file)
+    except StoreError as e:
+        print(f"합치기 실패: {e}")
+        return 1
+    message = "합침: " + ", ".join(f"{table} {count:,}행" for table, count in counts.items())
+    print(message)
+    log.info(message)
+    # 종목군·수집 대상은 합치지 않았다. 합친 일봉으로 다시 계산해야 대상이 맞는다
+    print("다음: collect.py universe 로 종목군을 다시 계산하고 collect.py status 로 확인한다 (routine 도 universe 를 돈다)")
+    return 0
+
+
 def _report(result) -> None:  # noqa: ANN001
     message = (f"끝: {result.stopped}, 저장 {result.saved}, 빈 결과 {result.empty}, 오류 {result.errors}, "
                f"호출 {result.calls}")
@@ -457,11 +501,19 @@ def build_parser() -> argparse.ArgumentParser:
     probe = catalog_actions.add_parser("probe", help="KIS 일봉·분봉이 나오는지 확인 (저장 안 함)")
     probe.add_argument("symbol")
     probe.add_argument("--day", type=date, help="분봉을 확인할 날짜 (기본: 다 나온 마지막 날)")
+
+    export = commands.add_parser("export", help="지금 DB 의 사본 파일을 만든다 (다른 PC 로 옮기기용)")
+    export.add_argument("file", type=Path, help="만들 파일 (이미 있으면 쓰지 않는다)")
+
+    merge = commands.add_parser("merge", help="다른 PC 에서 가져온 DB 의 수집 원본을 이 DB 에 합친다")
+    merge.add_argument("file", type=Path, help="합칠 DB 파일 (읽기만 한다)")
+    merge.add_argument("--dry-run", action="store_true", help="들어올 양만 센다")
     return parser
 
 
 COMMANDS = {"master": cmd_master, "daily": cmd_daily, "universe": cmd_universe, "minute": cmd_minute,
-            "routine": cmd_routine, "status": cmd_status, "targets": cmd_targets, "catalog": cmd_catalog}
+            "routine": cmd_routine, "status": cmd_status, "targets": cmd_targets, "catalog": cmd_catalog,
+            "export": cmd_export, "merge": cmd_merge}
 
 
 def main(argv: Sequence[str] | None = None, make_client: ClientFactory = default_client) -> int:

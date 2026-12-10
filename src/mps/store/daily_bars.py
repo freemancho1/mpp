@@ -24,6 +24,8 @@ class DailyBarRepository(Repository):
     table = "daily_bars"
     key_columns = ("symbol", "date")
     columns = (*DAILY_COLUMNS, "adjusted", "fetched_at")
+    # 합칠 때: 나중에 받은 쪽을 쓴다 (수정주가는 받은 시점 기준으로 바뀔 수 있다)
+    merge_update_when = "excluded.fetched_at > daily_bars.fetched_at"
 
     def upsert_frame(self, frame: pd.DataFrame, adjusted: bool) -> int:
         """일봉 DataFrame 을 upsert 한다.
