@@ -135,10 +135,9 @@ def test_routine_skips_universe_when_daily_fails(cli, monkeypatch: pytest.Monkey
 
 
 def test_catalog_raw_saves_response_outside_db(cli, capsys: pytest.CaptureFixture[str]) -> None:
-    from mps.collect.quotes import INDEX_DAILY_PATH
+    from tests.kis_fake import index_row
 
-    cli.fake.raw[INDEX_DAILY_PATH] = [{"stck_bsop_date": "20160104", "bstp_nmix_prpr": "1918.76"},
-                                      {"stck_bsop_date": "20160105", "bstp_nmix_prpr": "1930.53"}]
+    cli.fake.index_daily["0001"] = [index_row(dt.date(2016, 1, 4), "1918.76"), index_row(dt.date(2016, 1, 5))]
     assert cli("catalog", "raw", "index_daily", "--start", "2016-01-01", "--end", "2016-01-31") == 0
     out = capsys.readouterr().out
     assert "output2: 2행, 날짜 20160104~20160105" in out
