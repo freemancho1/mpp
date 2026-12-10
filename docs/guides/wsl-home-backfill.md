@@ -99,6 +99,41 @@ mpc --help
 
 - 아래에서는 `mpc` 로 줄여 쓴다. 회사 PC 에서는 원래 명령(`conda run -n ai_dev python scripts/collect.py ...`)을 쓴다
 
+##### 2.8 Claude Code 설치와 사용 (선택)
+
+- 집 PC 에서 막히면 Claude Code 의 도움을 받는다. **WSL Ubuntu 안에** 설치한다 (Windows 쪽이 아니라 저장소가 있는 곳)
+- 설치 (공식 설치 스크립트. 방법이 바뀌었을 수 있으니 막히면 https://docs.claude.com/en/docs/claude-code/setup 을 본다)
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+# 설치 뒤 터미널을 다시 열거나 source ~/.bashrc
+claude --version
+claude doctor          # 설치 상태 점검
+```
+
+- 처음 실행과 로그인
+
+```bash
+cd ~/projects/mpp      # 반드시 저장소 루트에서 실행한다 (CLAUDE.md 를 읽어 이 저장소 규칙을 따른다)
+claude
+```
+
+  - 처음 실행하면 로그인 방법을 묻는다. 회사 PC 와 같은 Claude 계정으로 로그인한다
+  - WSL 에서 브라우저가 자동으로 열리지 않으면, 화면에 나온 주소를 Windows 브라우저에 붙여 넣고 로그인한 뒤 받은 코드를 터미널에 넣는다
+  - 처음 폴더를 열 때 "이 폴더를 믿느냐"를 물으면 저장소 폴더가 맞는지 보고 허용한다
+- 알아 둘 점
+  - 회사 PC 의 Claude 대화 기록과 메모리는 집 PC 로 넘어오지 않는다. 대신 저장소의 `CLAUDE.md`, 이 안내문, `docs/decisions/` 를 읽고 맥락을 잡는다
+  - 첫 요청에 "지금 집 PC(WSL)에서 docs/guides/wsl-home-backfill.md 대로 주말 백필 중이다" 라고 밝혀 두면 회사 PC 로 착각하지 않는다
+  - `CLAUDE.md` 규칙대로 Claude 는 `.env` 를 읽거나 쓰지 않는다. `.env` 는 2.6절대로 직접 만든다
+  - Claude 가 KIS 를 부르는 명령(`minute`, `catalog probe` 등)을 실행하려 하면, 회사 PC 수집이 멈춰 있는지 먼저 확인하고 허락한다
+  - 수집이 도는 터미널(4.2절)과 Claude 터미널은 따로 연다. Windows 터미널에서 탭을 하나 더 열면 된다
+- 이렇게 물어보면 된다
+  - "wsl_setup.sh 가 실패했어. 출력 보고 고쳐 줘"
+  - "collect.py status 결과를 보고 백필이 얼마나 남았는지 알려 줘"
+  - "수집 로그(~/projects/datas/mpp/logs/collect.log)에 오류가 반복되는데 원인을 봐 줘"
+  - "일요일 밤이야. 5절대로 멈추고 export 하는 순서를 같이 해 줘"
+- 집 PC 에서 코드를 고쳤다면 커밋만 하고, push 와 회사 PC 반영은 회사 PC 에서 확인한 뒤에 한다 (두 PC 의 코드·DB 스키마가 어긋나지 않게)
+
 ---
 
 #### 3. 금요일 (회사 PC): 멈추고 사본 가져가기
