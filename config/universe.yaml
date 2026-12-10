@@ -16,4 +16,5 @@ exclude_preferred: false
 
 # 시장 맥락 종목. collect_targets 에 source=context 로 넣어 분봉을 함께 받는다
 # - 069500 KODEX 200: KIS 지수 분봉은 과거분을 주지 않아(2026-10-21 확인) KOSPI200 ETF 분봉으로 대신한다
-context_symbols: ["069500"]
+# - 229200 KODEX 코스닥150: 2026-12-10 재확인 (지수 분봉 TR 은 최근 약 102분만 준다). KOSDAQ 흐름을 같은 방식으로 대신한다
+context_symbols: ["069500", "229200"]

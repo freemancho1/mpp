@@ -72,10 +72,11 @@ def test_full_flow(cli, capsys: pytest.CaptureFixture[str]) -> None:
     with open_store() as store:
         # 종목군: 일봉이 있는 ST 5종목 중 상위 (top_n 200 이라 모두), 맥락 069500
         assert store.targets.active_symbols()[0] == "069500"
-        assert set(store.targets.active_symbols()) == {"069500", "005930", "000660", "005935", "00088K", "0120G0"}
+        assert set(store.targets.active_symbols()) == {"069500", "229200", "005930", "000660", "005935", "00088K",
+                                                       "0120G0"}
         # 분봉이 있는 3종목만 저장, 나머지는 empty 로 기록
         assert store.minute_bars.saved_symbols(DAY) == {"005930", "000660", "069500"}
-        assert store.collect_log.count({"dataset": "minute", "status": "empty"}) == 3
+        assert store.collect_log.count({"dataset": "minute", "status": "empty"}) == 4   # 229200 포함
 
     capsys.readouterr()
     assert cli("status") == 0
