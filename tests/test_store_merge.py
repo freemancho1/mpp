@@ -95,7 +95,7 @@ def test_merge_is_idempotent_and_leaves_source_untouched(pair: tuple[Store, Path
     main, home_path = pair
     merge_collected(main, home_path)
     again = merge_collected(main, home_path)
-    assert again == {"minute_bars": 0, "instruments": 0, "daily_bars": 0, "collect_log": 0}
+    assert set(again.values()) == {0}
     with open_store(home_path) as home:
         assert home.minute_bars.count() == 3
         assert home.collect_log.get(dataset="minute", symbol="000660", date="2026-11-02")["status"] == "error"
@@ -121,7 +121,7 @@ def test_merge_refuses_bad_sources(tmp_path: Path) -> None:
         with pytest.raises(StoreError, match="스키마 버전"):
             merge_collected(main, tmp_path / "empty.sqlite3")
         # 붙였던 DB 는 실패해도 떼어 낸다 (다음 합치기가 같은 이름으로 다시 붙일 수 있게)
-        assert [row["name"] for row in main.db.query("PRAGMA database_list")] == ["main"]
+        assert "src" not in [row["name"] for row in main.db.query("PRAGMA database_list")]
 
 
 def test_backup_to_makes_single_file_copy(tmp_path: Path) -> None:

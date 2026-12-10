@@ -5,6 +5,7 @@
   - instruments  : 나중에 받은 마스터가 이긴다
   - daily_bars   : 나중에 받은 일봉이 이긴다 (fetched_at)
   - minute_bars  : 이미 있는 봉은 그대로, 없는 봉만 추가
+  - index_daily_bars, investor_daily : 나중에 받은 쪽이 이긴다 (fetched_at)
   - collect_log  : ok > empty > error, 같으면 나중 기록
 - 합치지 않는 테이블
   - collect_targets, universe_members: 이 PC 의 설정과 일봉에서 다시 계산한다 (routine 의 universe 단계)
@@ -40,7 +41,7 @@ class MergePreview:
 
 def _merge_repositories(store: Store) -> list[Repository]:
     """합칠 저장소 (순서대로). minute_bars 는 날짜별로 따로 합친다."""
-    return [store.instruments, store.daily_bars, store.collect_log]
+    return [store.instruments, store.daily_bars, store.index_daily_bars, store.investor_daily, store.collect_log]
 
 
 def preview_merge(store: Store, source: Path | str) -> MergePreview:

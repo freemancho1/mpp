@@ -1,0 +1,55 @@
+{
+ "note": "2026-12-10 실서버 FHKUP03500100 0001(KOSPI) 응답 output2 앞 5행 (지수 일봉, 한 번에 최대 50행)",
+ "output2": [
+  {
+   "stck_bsop_date": "20261209",
+   "bstp_nmix_prpr": "5260.88",
+   "bstp_nmix_oprc": "5241.31",
+   "bstp_nmix_hgpr": "5309.76",
+   "bstp_nmix_lwpr": "5227.81",
+   "acml_vol": "202342",
+   "acml_tr_pbmn": "12688208",
+   "mod_yn": "N"
+  },
+  {
+   "stck_bsop_date": "20261208",
+   "bstp_nmix_prpr": "5328.41",
+   "bstp_nmix_oprc": "5113.64",
+   "bstp_nmix_hgpr": "5328.41",
+   "bstp_nmix_lwpr": "5105.98",
+   "acml_vol": "213744",
+   "acml_tr_pbmn": "15013235",
+   "mod_yn": "N"
+  },
+  {
+   "stck_bsop_date": "20261207",
+   "bstp_nmix_prpr": "5223.94",
+   "bstp_nmix_oprc": "5341.38",
+   "bstp_nmix_hgpr": "5341.44",
+   "bstp_nmix_lwpr": "5128.12",
+   "acml_vol": "198678",
+   "acml_tr_pbmn": "15648284",
+   "mod_yn": "N"
+  },
+  {
+   "stck_bsop_date": "20261204",
+   "bstp_nmix_prpr": "5241.55",
+   "bstp_nmix_oprc": "5619.51",
+   "bstp_nmix_hgpr": "5682.55",
+   "bstp_nmix_lwpr": "5226.87",
+   "acml_vol": "261715",
+   "acml_tr_pbmn": "26045701",
+   "mod_yn": "N"
+  },
+  {
+   "stck_bsop_date": "20261203",
+   "bstp_nmix_prpr": "5518.27",
+   "bstp_nmix_oprc": "5355.54",
+   "bstp_nmix_hgpr": "5548.02",
+   "bstp_nmix_lwpr": "5351.82",
+   "acml_vol": "280400",
+   "acml_tr_pbmn": "19261333",
+   "mod_yn": "N"
+  }
+ ]
+}

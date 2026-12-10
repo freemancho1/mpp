@@ -160,8 +160,62 @@ CREATE TABLE backtest_trades (
 CREATE INDEX backtest_trades_date ON backtest_trades (run_id, date);
 """
 
+# ----- 3: 수집 모듈 테이블 (지수 일봉, 투자자 매매동향, 2026-12-10) -----
+
+_COLLECT_V3 = """
+-- 지수 일봉 (KIS 업종기간별시세 FHKUP03500100). 지수는 소수 둘째 자리까지라 0.01포인트 정수로 둔다
+-- D일 값은 장 마감 뒤 확정된다. 학습에서 D일 장중 판단에는 D-1일까지만 쓴다
+CREATE TABLE index_daily_bars (
+    index_code  TEXT NOT NULL,      -- KIS 업종코드 (0001 KOSPI, 1001 KOSDAQ, 2001 KOSPI200)
+    date        TEXT NOT NULL,
+    open        INTEGER NOT NULL,   -- 0.01포인트 (5260.88 → 526088)
+    high        INTEGER NOT NULL,
+    low         INTEGER NOT NULL,
+    close       INTEGER NOT NULL,
+    volume      INTEGER NOT NULL,   -- 주 (KIS 천주 단위를 바꿔 넣는다)
+    value       INTEGER NOT NULL,   -- 원 (KIS 백만원 단위를 바꿔 넣는다)
+    fetched_at  INTEGER NOT NULL,
+    PRIMARY KEY (index_code, date)
+) WITHOUT ROWID;
+
+-- 종목별 투자자 매매동향 일별 (KIS FHPTJ04160001). 순매수 = 매수 - 매도
+-- D일 값은 장 마감 뒤(잠정치는 그 뒤에도 바뀔 수 있다) 확정된다. 학습에서 D일 장중 판단에는 D-1일까지만 쓴다
+CREATE TABLE investor_daily (
+    symbol      TEXT NOT NULL,
+    date        TEXT NOT NULL,
+    frgn_qty    INTEGER NOT NULL,   -- 외국인 순매수 수량 (주)
+    orgn_qty    INTEGER NOT NULL,   -- 기관계 순매수 수량 (주)
+    prsn_qty    INTEGER NOT NULL,   -- 개인 순매수 수량 (주)
+    frgn_value  INTEGER NOT NULL,   -- 외국인 순매수 대금 (원, KIS 백만원 단위를 바꿔 넣는다)
+    orgn_value  INTEGER NOT NULL,
+    prsn_value  INTEGER NOT NULL,
+    extra_json  TEXT NOT NULL,      -- 그 밖의 투자자(투신·연기금·사모·은행·보험 등) 순매수 필드 (JSON, KIS 단위 그대로)
+    fetched_at  INTEGER NOT NULL,
+    PRIMARY KEY (symbol, date)
+) WITHOUT ROWID;
+CREATE INDEX investor_daily_date ON investor_daily (date);
+
+-- collect_log 의 dataset 에 새 종류를 더한다. SQLite 는 CHECK 를 고칠 수 없어 새 테이블로 옮긴다 (행은 그대로)
+CREATE TABLE collect_log_v3 (
+    dataset     TEXT NOT NULL CHECK (dataset IN ('minute', 'daily', 'index_daily', 'investor')),
+    symbol      TEXT NOT NULL,
+    date        TEXT NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('ok', 'empty', 'error')),
+    rows        INTEGER NOT NULL DEFAULT 0,
+    message     TEXT NOT NULL DEFAULT '',
+    checked_at  INTEGER NOT NULL,
+    PRIMARY KEY (dataset, symbol, date)
+);
+INSERT INTO collect_log_v3 (dataset, symbol, date, status, rows, message, checked_at)
+    SELECT dataset, symbol, date, status, rows, message, checked_at FROM collect_log;
+DROP TABLE collect_log;
+ALTER TABLE collect_log_v3 RENAME TO collect_log;
+CREATE INDEX collect_log_date ON collect_log (dataset, date);
+"""
+
 # 버전 순서대로. 학습·거래·통계 모듈을 만들 때 여기에 단계를 덧붙인다
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "collect", "종목 마스터, 수집 대상, 월별 종목군, 일봉, 분봉, 수집 기록", _COLLECT_V1),
     Migration(2, "train", "학습 실행 기록, 백테스트 거래", _TRAIN_V2),
+    Migration(3, "collect", "지수 일봉, 종목별 투자자 매매동향, 수집 기록 종류 추가", _COLLECT_V3),
 )

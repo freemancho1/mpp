@@ -5,7 +5,8 @@
   - 이어 받기: ok 인 것은 다시 받지 않는다
   - 빈 결과(상장 전, 거래정지, 조회 범위 밖)는 empty 로 남겨 다시 묻지 않는다
   - error 는 다음 실행에서 다시 시도한다
-- dataset = minute: date 는 그 분봉 날짜 / dataset = daily: date 는 요청 기간의 끝 날짜
+- dataset = minute: date 는 그 분봉 날짜 / daily·index_daily·investor: date 는 요청 기간의 끝 날짜
+- index_daily 의 symbol 칸에는 지수 업종코드(0001 등)를 넣는다
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from typing import Any
 
 from mps.store.base import Repository, date_from_db, date_to_db, now_db
 
-DATASETS: tuple[str, ...] = ("minute", "daily")
+DATASETS: tuple[str, ...] = ("minute", "daily", "index_daily", "investor")
 STATUSES: tuple[str, ...] = ("ok", "empty", "error")
 # 상태의 좋은 정도 (DB 합치기 규칙용 SQL 식, {} 에 테이블 이름)
 _RANK: str = "(CASE {}.status WHEN 'ok' THEN 2 WHEN 'empty' THEN 1 ELSE 0 END)"
